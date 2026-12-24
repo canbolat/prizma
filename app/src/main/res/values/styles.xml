@@ -1,0 +1,20 @@
+<resources>
+    <style name="Prizma" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/screen</item>
+        <item name="android:colorPrimary">#14122B</item>
+        <item name="android:colorPrimaryDark">#0D0B1F</item>
+        <item name="android:statusBarColor">#0D0B1F</item>
+        <item name="android:navigationBarColor">#0D0B1F</item>
+        <item name="android:colorAccent">#22D3EE</item>
+        <item name="android:colorButtonNormal">#2A2750</item>
+        <item name="android:colorControlHighlight">#8B5CF6</item>
+        <item name="android:textColorHint">#8F8BB8</item>
+        <item name="android:buttonStyle">@style/PrizmaButton</item>
+        <item name="android:editTextBackground">@drawable/field</item>
+    </style>
+    <style name="PrizmaButton" parent="android:Widget.Material.Button">
+        <item name="android:background">@drawable/btn</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+</resources>
