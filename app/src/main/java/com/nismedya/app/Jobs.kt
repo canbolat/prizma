@@ -81,6 +81,7 @@ class Jobs : Service() {
         android.os.Handler(mainLooper).post {
             android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
             tasks.remove(t.id)
+            getExternalFilesDir(null)?.listFiles()?.filter { it.isFile && it.length() == 0L && tasks.isEmpty() }?.forEach { it.delete() }
             getSystemService(NotificationManager::class.java).cancel(t.id)
             if (tasks.isEmpty()) { stopForeground(true); stopSelf() }
         }
@@ -105,6 +106,18 @@ class Jobs : Service() {
                 }
             } }
             if (ended) break
+        }
+    }
+
+    private fun fetch(u: String, h: Map<String, String>): ByteArray {
+        var attempt = 0
+        while (true) {
+            try {
+                return open(u, h = h).inputStream.use { it.readBytes() }
+            } catch (e: java.io.IOException) {
+                if (++attempt >= 3) throw e
+                Thread.sleep(2000)
+            }
         }
     }
 
@@ -136,7 +149,7 @@ class Jobs : Service() {
             for (line in lines.filter { it.isNotEmpty() && !it.startsWith("#") }) {
                 if (seq >= next && !t.stopped) {
                     hold(t)
-                    out.appendBytes(open(URL(URL(url), line).toString(), h = h).inputStream.use { it.readBytes() })
+                    out.appendBytes(fetch(URL(URL(url), line).toString(), h))
                     next = seq + 1
                 }
                 seq++

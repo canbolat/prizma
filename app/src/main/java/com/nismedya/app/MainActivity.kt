@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
     private var shown = listOf<Channel>()
     private val captured = java.util.concurrent.CopyOnWriteArrayList<String>()
     private lateinit var capturedButton: Button
-    private val http = androidx.media3.datasource.DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+    private val http = androidx.media3.datasource.DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setUserAgent("Mozilla/5.0 (Linux; Android) Prizma")
     private var full = false
     private val prefs by lazy { getSharedPreferences("prizma", MODE_PRIVATE) }
 
@@ -101,7 +101,7 @@ class MainActivity : ComponentActivity() {
                 info.text = listOfNotNull(m.title, m.artist, m.albumTitle).joinToString(" • ")
             }
             override fun onAudioSessionIdChanged(id: Int) = effects()
-            override fun onPlayerError(error: PlaybackException) = toast("Oynatılamadı: ${error.errorCodeName}")
+            override fun onPlayerError(error: PlaybackException) = recover(error)
         })
 
         address = input("Video veya yayın bağlantısı")
@@ -117,10 +117,15 @@ class MainActivity : ComponentActivity() {
         view.setFullscreenButtonClickListener { fullscreen(it) }
         info = TextView(this)
         info.setPadding(40, 4, 40, 4)
-        val playerTop = column(address, row(
-            button("Oynat") { address.value().let { if (it.isNotEmpty()) play(Uri.parse(it)) } },
-            button("Dosya") { pickMedia.launch(arrayOf("video/*", "audio/*")) }, button("Araçlar") { tools() }),
-            row(button("İndir / Kaydet") { job(address.value()) }, button("İndirmeler") { active() }, button("Kayıtlar") { recordings() }))
+        val playerTop = column(
+            row(address, primary("Oynat") { address.value().let { if (it.isNotEmpty()) play(Uri.parse(it)) } }),
+            row(tile("Dosya", R.drawable.i_file) { pickMedia.launch(arrayOf("video/*", "audio/*")) },
+                tile("Kaydet", R.drawable.i_rec) { job(address.value()) },
+                tile("İndirme", R.drawable.i_down) { active() },
+                tile("Kayıtlar", R.drawable.i_lib) { recordings() },
+                tile("Araçlar", R.drawable.i_more) { tools() }))
+        playerTop.setPadding(16, 0, 16, 8)
+        (address.layoutParams as LinearLayout.LayoutParams).weight = 3f
         bars.add(playerTop)
 
         search = input("Kanal ara")
@@ -178,36 +183,34 @@ class MainActivity : ComponentActivity() {
 
         val content = FrameLayout(this)
         listOf(
-            column(playerTop, info, fill = stage()),
-            column(row(button("Liste ekle") { ask("M3U bağlantısı") { u -> load(label(u[0])) { fetch(u[0]) } } },
-                button("Dosyadan") { pickList.launch(arrayOf("*/*")) },
-                button("Stalker") { ask("Portal (http://adres:port/c)", "MAC adresi (00:1A:79:…)") { x ->
-                    load(label(x[0])) { Stalker(x[0], x[1].uppercase()).playlist() }
-                } },
-                button("Xtream") { ask("Sunucu (http://adres:port)", "Kullanıcı adı", "Şifre") { x ->
-                    load(label(x[0])) { fetch("${x[0].trimEnd('/')}/get.php?username=${Uri.encode(x[1])}&password=${Uri.encode(x[2])}&type=m3u_plus&output=ts") }
-                } }), button("Rehber") { ask("XMLTV rehber bağlantısı") { u -> guide(u[0]) } }, row(button("Hazır") { presets() }, button("Listeler") { lists() }, button("Kilit") { lock() }), search, types, groups, fill = list),
-            column(page, row(button("‹") { if (web.canGoBack()) web.goBack() }, button("›") { if (web.canGoForward()) web.goForward() },
-                button("⟳") { web.reload() }, button("Sekmeler") { tabMenu() }, button("Gizlilik") { privacy() }),
-                row(button("Git") { go() }, button("Yakalananlar (0)") { showCaptured() }.also { capturedButton = it }),
-                row(button("Yer imi ekle") {
-                web.url?.let { u -> keep("marks", listOf(u) + saved("marks").filter { it != u }); toast("Yer imi eklendi") }
-            }, button("Yer imleri") { pages("marks") }, button("Geçmiş") { pages("history") }), progress, fill = webs)
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(stage(), LinearLayout.LayoutParams(-1, 0, 1f))
+                addView(info)
+                addView(playerTop)
+            },
+            column(row(primary("+ Liste ekle") { addList() }, button("Listelerim") { lists() }, button("Rehber") { ask("XMLTV rehber bağlantısı") { u -> guide(u[0]) } }),
+                search, row(types, groups), fill = list),
+            column(row(page, primary("Git") { go() }).also { (page.layoutParams as LinearLayout.LayoutParams).weight = 4f },
+                row(button("‹") { if (web.canGoBack()) web.goBack() }, button("›") { if (web.canGoForward()) web.goForward() },
+                    button("⟳") { web.reload() },
+                    primary("Yakalananlar (0)") { showCaptured() }.also { capturedButton = it },
+                    button("⋮") { browserMenu() }).also { (capturedButton.layoutParams as LinearLayout.LayoutParams).weight = 3f },
+                progress, fill = webs)
             , settings()
         ).forEach { panels.add(it); content.addView(it) }
 
-        val nav = row(button("Oynatıcı") { tab(0) }, button("Kanallar") { tab(1) }, button("Tarayıcı") { tab(2) }, button("Ayarlar") { tab(3) })
+        val nav = row(tile("Oynatıcı", R.drawable.i_play) { tab(0) }, tile("Kanallar", R.drawable.i_tv) { tab(1) },
+            tile("Tarayıcı", R.drawable.i_web) { tab(2) }, tile("Ayarlar", R.drawable.i_set) { tab(3) })
+        for (n in 0 until nav.childCount) nav.getChildAt(n).background = null
         val header = TextView(this).apply {
-            text = "◆ PRIZMA"
-            textSize = 22f
-            letterSpacing = 0.2f
+            text = "Prizma"
+            textSize = 20f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(if (prefs.getInt("theme", 0) == 2) 0xFF5B3FD1.toInt() else 0xFF22D3EE.toInt())
-            setPadding(40, 24, 40, 16)
+            setPadding(36, 24, 36, 12)
         }
         bars.add(header)
         bars.add(nav)
-        nav.setBackgroundColor(0xFF0D0B1F.toInt())
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
@@ -220,7 +223,7 @@ class MainActivity : ComponentActivity() {
 
         val legacy = File(filesDir, "list.m3u")
         if (legacy.exists()) legacy.renameTo(current())
-        if (current().exists()) show(parse(current().readText()))
+        reload()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -236,6 +239,51 @@ class MainActivity : ComponentActivity() {
     private fun button(label: String, action: () -> Unit) = Button(this).apply {
         text = label; isAllCaps = false; setOnClickListener { action() }
     }
+    private fun primary(label: String, action: () -> Unit) = button(label, action).apply {
+        setBackgroundResource(R.drawable.primary)
+        setTextColor(0xFFFFFFFF.toInt())
+    }
+
+    private fun tile(label: String, icon: Int, action: () -> Unit) = button(label, action).apply {
+        textSize = 11f
+        maxLines = 1
+        setPadding(0, 20, 0, 16)
+        val image = getDrawable(icon)!!.mutate()
+        image.setTint(currentTextColor)
+        setCompoundDrawablesWithIntrinsicBounds(null, image, null, null)
+    }
+
+    private fun addList() {
+        val items = arrayOf("M3U bağlantısı", "M3U dosyası", "Xtream (kullanıcı adı)", "Stalker portal", "Hazır listeler")
+        AlertDialog.Builder(this).setTitle("Liste ekle").setItems(items) { _, i ->
+            when (i) {
+                0 -> ask("M3U bağlantısı") { u -> load(label(u[0])) { fetch(u[0]) } }
+                1 -> pickList.launch(arrayOf("*/*"))
+                2 -> ask("Sunucu (http://adres:port)", "Kullanıcı adı", "Şifre") { x ->
+                    load(label(x[0])) { fetch("${x[0].trimEnd('/')}/get.php?username=${Uri.encode(x[1])}&password=${Uri.encode(x[2])}&type=m3u_plus&output=ts") }
+                }
+                3 -> ask("Portal (http://adres:port/c)", "MAC adresi (00:1A:79:…)") { x ->
+                    load(label(x[0])) { Stalker(x[0], x[1].uppercase()).playlist() }
+                }
+                else -> presets()
+            }
+        }.show()
+    }
+
+    private fun browserMenu() {
+        val items = arrayOf("Sekmeler", "Yer imi ekle", "Yer imleri", "Geçmiş", "Gizlilik")
+        AlertDialog.Builder(this).setItems(items) { _, i ->
+            when (i) {
+                0 -> tabMenu()
+                1 -> web.url?.let { u -> keep("marks", listOf(u) + saved("marks").filter { it != u }); toast("Yer imi eklendi") }
+                2 -> pages("marks")
+                3 -> pages("history")
+                else -> privacy()
+            }
+            Unit
+        }.show()
+    }
+
     private fun input(h: String) = EditText(this).apply { hint = h; isSingleLine = true }
     private fun EditText.value() = text.toString().trim()
     private fun row(vararg items: View) = LinearLayout(this).apply {
@@ -249,7 +297,12 @@ class MainActivity : ComponentActivity() {
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
     private fun tab(n: Int) = panels.forEachIndexed { i, p ->
         p.visibility = if (i == n) View.VISIBLE else View.GONE
-        ((bars.last() as LinearLayout).getChildAt(i) as Button).setTextColor(if (i == n) 0xFF22D3EE.toInt() else 0xFFFFFFFF.toInt())
+        val item = (bars.last() as LinearLayout).getChildAt(i) as Button
+        val value = android.util.TypedValue()
+        theme.resolveAttribute(if (i == n) android.R.attr.colorAccent else android.R.attr.textColorSecondary, value, true)
+        val color = if (value.resourceId != 0) getColor(value.resourceId) else value.data
+        item.setTextColor(color)
+        item.compoundDrawables[1]?.setTint(color)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -284,15 +337,15 @@ class MainActivity : ComponentActivity() {
 
     private fun settings(): View {
         val items = listOf<Pair<String, () -> Unit>>(
-            "▶  Arka planda çalma (aç / kapat)" to { toggleBackground() },
-            "☾  Uyku zamanlayıcısı" to { sleep() },
-            "⌂  Açılış ekranı" to { startScreen() },
-            "🔒  Ebeveyn kilidi (aç / kapat)" to { lock() },
-            "✱  PIN değiştir" to { changePin() },
-            "◐  Tema ve renk" to { themes() },
-            "🛡  Tarayıcı gizliliği" to { privacy() },
-            "⇪  Yedekle" to { saveBackup.launch("prizma-yedek.json") },
-            "⇩  Yedekten geri yükle" to { openBackup.launch(arrayOf("*/*")) }
+            "Arka planda çalma (aç / kapat)" to { toggleBackground() },
+            "Uyku zamanlayıcısı" to { sleep() },
+            "Açılış ekranı" to { startScreen() },
+            "Ebeveyn kilidi (aç / kapat)" to { lock() },
+            "PIN değiştir" to { changePin() },
+            "Tema ve renk" to { themes() },
+            "Tarayıcı gizliliği" to { privacy() },
+            "Yedekle" to { saveBackup.launch("prizma-yedek.json") },
+            "Yedekten geri yükle" to { openBackup.launch(arrayOf("*/*")) }
         )
         val list = ListView(this)
         list.divider = null
@@ -380,7 +433,7 @@ class MainActivity : ComponentActivity() {
                 edit.putString("current", File(name).name)
             }
             edit.apply()
-            if (current().exists()) show(parse(current().readText()))
+            reload()
         }.onSuccess { toast("Yedek yüklendi") }.onFailure { toast("Yedek dosyası okunamadı") }
     }
 
@@ -390,6 +443,8 @@ class MainActivity : ComponentActivity() {
         web.settings.domStorageEnabled = true
         web.settings.allowFileAccess = false
         web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest): Boolean =
+                r.url.scheme !in listOf("http", "https")
             override fun onPageFinished(v: WebView?, url: String?) {
                 if (v === web) page.setText(url ?: "")
                 if (!incognito && url?.startsWith("http") == true) keep("history", listOf(url) + saved("history").filter { it != url })
@@ -611,6 +666,33 @@ class MainActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    private fun recover(error: PlaybackException) {
+        val item = player.currentMediaItem
+        val code = error.errorCode
+        if (code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+            player.seekToDefaultPosition()
+            player.prepare()
+        } else if (item != null && item.localConfiguration?.mimeType == null &&
+            (code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED || code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED)) {
+            player.setMediaItem(item.buildUpon().setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8).build())
+            player.prepare()
+        } else toast(when (code) {
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "Yayın sunucusu isteği reddetti veya yayın kaldırılmış"
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Yayına bağlanılamadı"
+            else -> "Oynatılamadı: ${error.errorCodeName}"
+        })
+    }
+
+    private fun reload() {
+        val file = current()
+        if (!file.exists()) return show(emptyList())
+        thread {
+            val result = runCatching { parse(file.readText()) }.getOrNull()
+            runOnUiThread { if (result == null) toast("Kayıtlı liste okunamadı") else if (file == current()) show(result) }
+        }
+    }
+
     private fun openLibrary() {
         val permission = if (Build.VERSION.SDK_INT >= 33) "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
         if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) library()
@@ -792,7 +874,10 @@ class MainActivity : ComponentActivity() {
         var id = ""
         var catchup = ""
         var logo = ""
+        val options = HashMap<String, String>()
         for (line in text.lineSequence().map { it.trim() }) {
+            if (line.startsWith("#EXTVLCOPT:http-user-agent=")) options["User-Agent"] = line.substringAfter('=')
+            if (line.startsWith("#EXTVLCOPT:http-referrer=")) options["Referer"] = line.substringAfter('=')
             if (line.startsWith("#EXTINF")) {
                 id = Regex("tvg-id=\"([^\"]*)\"").find(line)?.groupValues?.get(1) ?: ""
                 catchup = Regex("catchup-source=\"([^\"]*)\"").find(line)?.groupValues?.get(1) ?: ""
@@ -800,7 +885,10 @@ class MainActivity : ComponentActivity() {
                 name = line.substring(line.lastIndexOf('"') + 1).substringAfter(',').trim()
                 group = Regex("group-title=\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifEmpty { null } ?: "Diğer"
             } else if (line.isNotEmpty() && !line.startsWith("#") && name.isNotEmpty()) {
-                out.add(Channel(name, group, line, id, catchup, logo))
+                val webPage = listOf("youtube.com/", "youtu.be/", "twitch.tv/", "dailymotion.com/video").any { it in line }
+                if (!webPage) out.add(Channel(name, group, line, id, catchup, logo))
+                if (options.isNotEmpty()) Jobs.headers[line] = options.toMap()
+                options.clear()
                 name = ""
             }
         }
@@ -903,7 +991,7 @@ class MainActivity : ComponentActivity() {
                 current().delete()
                 listDir.listFiles()?.firstOrNull()?.let { prefs.edit().putString("current", it.name).apply() }
             }
-            show(if (current().exists()) parse(current().readText()) else emptyList())
+            reload()
         }.show()
     }
 
@@ -994,7 +1082,31 @@ class MainActivity : ComponentActivity() {
     private fun recordings() {
         val files = getExternalFilesDir(null)?.listFiles()?.filter { it.isFile } ?: emptyList()
         if (files.isEmpty()) return toast("Henüz kayıt yok")
-        AlertDialog.Builder(this).setItems(files.map { it.name }.toTypedArray()) { _, i -> play(Uri.fromFile(files[i])) }.show()
+        AlertDialog.Builder(this).setItems(files.map { "${it.name}  (${it.length() / 1_048_576} MB)" }.toTypedArray()) { _, i ->
+            AlertDialog.Builder(this).setItems(arrayOf("Oynat", "İndirilenler klasörüne kopyala", "Sil")) { _, n ->
+                when (n) {
+                    0 -> play(Uri.fromFile(files[i]))
+                    1 -> export(files[i])
+                    else -> { files[i].delete(); toast("Silindi") }
+                }
+                Unit
+            }.show()
+        }.show()
+    }
+
+    private fun export(file: File) {
+        if (Build.VERSION.SDK_INT < 29) return toast("Dosya burada: ${file.absolutePath}")
+        toast("Kopyalanıyor…")
+        thread {
+            val done = runCatching {
+                val values = android.content.ContentValues()
+                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+                values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Prizma")
+                val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+                contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+            }.isSuccess
+            runOnUiThread { toast(if (done) "İndirilenler/Prizma klasörüne kopyalandı" else "Kopyalanamadı") }
+        }
     }
 
     private fun fullscreen(on: Boolean) {
@@ -1013,10 +1125,16 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(isInPip: Boolean, config: Configuration) {
         super.onPictureInPictureModeChanged(isInPip, config)
         bars.forEach { it.visibility = if (isInPip || full) View.GONE else View.VISIBLE }
-        view.useController = !isInPip
+        view.useController = !isInPip && shield.visibility != View.VISIBLE
+    }
+
+    override fun onStart() {
+        super.onStart()
+        tabs.forEach { it.onResume() }
     }
 
     override fun onStop() {
+        tabs.forEach { it.onPause() }
         super.onStop()
         savePosition()
         if (!background) player.pause()
