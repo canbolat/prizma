@@ -1,14 +1,25 @@
 <resources>
     <style name="Prizma" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@drawable/screen</item>
-        <item name="android:colorPrimary">#14122B</item>
-        <item name="android:colorPrimaryDark">#0D0B1F</item>
-        <item name="android:statusBarColor">#0D0B1F</item>
-        <item name="android:navigationBarColor">#0D0B1F</item>
-        <item name="android:colorAccent">#22D3EE</item>
-        <item name="android:colorButtonNormal">#2A2750</item>
-        <item name="android:colorControlHighlight">#8B5CF6</item>
-        <item name="android:textColorHint">#8F8BB8</item>
+        <item name="android:colorBackgroundFloating">#211E42</item>
+        <item name="android:colorPrimary">#6D4AE0</item>
+        <item name="android:colorAccent">#1F8FB3</item>
+        <item name="android:buttonStyle">@style/PrizmaButton</item>
+        <item name="android:editTextBackground">@drawable/field</item>
+    </style>
+    <style name="PrizmaGreen" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B1712</item>
+        <item name="android:colorBackgroundFloating">#16291F</item>
+        <item name="android:colorPrimary">#15803D</item>
+        <item name="android:colorAccent">#0D9488</item>
+        <item name="android:buttonStyle">@style/PrizmaButton</item>
+        <item name="android:editTextBackground">@drawable/field</item>
+    </style>
+    <style name="PrizmaLight" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F4F3FB</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:colorPrimary">#5B3FD1</item>
+        <item name="android:colorAccent">#0E7490</item>
         <item name="android:buttonStyle">@style/PrizmaButton</item>
         <item name="android:editTextBackground">@drawable/field</item>
     </style>

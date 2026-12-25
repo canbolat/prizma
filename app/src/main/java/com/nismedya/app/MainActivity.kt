@@ -83,6 +83,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(state: Bundle?) {
+        Thread.setDefaultUncaughtExceptionHandler { _, error ->
+            startActivity(Intent(applicationContext, CrashActivity::class.java)
+                .putExtra("trace", android.util.Log.getStackTraceString(error).take(4000))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+        setTheme(listOf(R.style.Prizma, R.style.PrizmaGreen, R.style.PrizmaLight).getOrElse(prefs.getInt("theme", 0)) { R.style.Prizma })
         super.onCreate(state)
         player = ExoPlayer.Builder(this).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
             androidx.media3.datasource.DefaultDataSource.Factory(this, http))).build()
@@ -146,12 +153,14 @@ class MainActivity : ComponentActivity() {
         types.onItemSelectedListener = groups.onItemSelectedListener
         val list = ListView(this)
         list.adapter = adapter
+        list.setDrawSelectorOnTop(true)
         list.divider = null
         list.setOnItemClickListener { _, _, i, _ ->
             val c = shown[i]
             val recent = listOf(c.url) + saved("recent").filter { it != c.url }
             prefs.edit().putString("recent", recent.take(20).joinToString("\n")).apply()
-            openChannel(c)
+            val series = if (types.selectedItemPosition == 3) episode(c)?.groupValues?.get(1) else null
+            if (series != null) seasons(series) else openChannel(c)
         }
         list.setOnItemLongClickListener { _, _, i, _ ->
             val c = shown[i]
@@ -193,7 +202,7 @@ class MainActivity : ComponentActivity() {
             textSize = 22f
             letterSpacing = 0.2f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(0xFF22D3EE.toInt())
+            setTextColor(if (prefs.getInt("theme", 0) == 2) 0xFF5B3FD1.toInt() else 0xFF22D3EE.toInt())
             setPadding(40, 24, 40, 16)
         }
         bars.add(header)
@@ -280,6 +289,7 @@ class MainActivity : ComponentActivity() {
             "⌂  Açılış ekranı" to { startScreen() },
             "🔒  Ebeveyn kilidi (aç / kapat)" to { lock() },
             "✱  PIN değiştir" to { changePin() },
+            "◐  Tema ve renk" to { themes() },
             "🛡  Tarayıcı gizliliği" to { privacy() },
             "⇪  Yedekle" to { saveBackup.launch("prizma-yedek.json") },
             "⇩  Yedekten geri yükle" to { openBackup.launch(arrayOf("*/*")) }
@@ -384,7 +394,7 @@ class MainActivity : ComponentActivity() {
                 if (v === web) page.setText(url ?: "")
                 if (!incognito && url?.startsWith("http") == true) keep("history", listOf(url) + saved("history").filter { it != url })
             }
-            override fun onPageStarted(v: WebView?, url: String?, icon: android.graphics.Bitmap?) { if (v === web) { captured.clear(); capturedButton.text = "Yakalananlar (0)" } }
+            override fun onPageStarted(v: WebView?, url: String?, icon: android.graphics.Bitmap?) { if (v === web) { captured.clear(); if (::capturedButton.isInitialized) capturedButton.text = "Yakalananlar (0)" } }
             override fun shouldInterceptRequest(v: WebView?, r: WebResourceRequest): WebResourceResponse? {
                 val u = r.url.toString()
                 val host = r.url.host ?: ""
@@ -428,7 +438,7 @@ class MainActivity : ComponentActivity() {
         page.setText(web.url ?: "")
         progress.visibility = View.GONE
         captured.clear()
-        capturedButton.text = "Yakalananlar (0)"
+        if (::capturedButton.isInitialized) capturedButton.text = "Yakalananlar (0)"
     }
 
     private fun showCaptured() {
@@ -570,6 +580,35 @@ class MainActivity : ComponentActivity() {
                 else -> openLibrary()
             }
         }.show()
+    }
+
+    private val episodePattern = Regex("^(.*?)[\\s._-]*S(\\d{1,2})[\\s._-]*E(\\d{1,4})", RegexOption.IGNORE_CASE)
+    private fun episode(c: Channel) = episodePattern.find(c.name)
+
+    private fun seasons(series: String) {
+        val all = channels.filter { episode(it)?.groupValues?.get(1) == series && (unlocked || !adult.containsMatchIn(it.group + " " + it.name)) }
+        val bySeason = all.groupBy { episode(it)!!.groupValues[2].toInt() }.toSortedMap()
+        val numbers = bySeason.keys.toList()
+        AlertDialog.Builder(this).setTitle(series).setItems(numbers.map { "Sezon $it" }.toTypedArray()) { _, i ->
+            val list = bySeason.getValue(numbers[i]).sortedBy { episode(it)!!.groupValues[3].toInt() }
+            AlertDialog.Builder(this).setTitle("$series - Sezon ${numbers[i]}")
+                .setItems(list.map { "Bölüm ${episode(it)!!.groupValues[3].toInt()}" }.toTypedArray()) { _, n -> openChannel(list[n]) }.show()
+        }.show()
+    }
+
+    private fun themes() {
+        AlertDialog.Builder(this).setItems(arrayOf("Koyu mor", "Koyu yeşil", "Açık")) { _, i ->
+            prefs.edit().putInt("theme", i).apply()
+            recreate()
+        }.show()
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val media = event.keyCode in listOf(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_PLAY,
+            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, android.view.KeyEvent.KEYCODE_MEDIA_REWIND)
+        val back = event.keyCode == android.view.KeyEvent.KEYCODE_BACK
+        if (!back && shield.visibility != View.VISIBLE && (media || full) && view.dispatchKeyEvent(event)) return true
+        return super.dispatchKeyEvent(event)
     }
 
     private fun openLibrary() {
@@ -791,8 +830,9 @@ class MainActivity : ComponentActivity() {
         shown = base.filter { unlocked || !adult.containsMatchIn(it.group + " " + it.name) }
             .filter { types.selectedItemPosition <= 0 || kind(it) == types.selectedItemPosition }
             .filter { it.name.contains(search.value(), ignoreCase = true) }
+        if (types.selectedItemPosition == 3) shown = shown.distinctBy { episode(it)?.groupValues?.get(1) ?: it.name }
         adapter.clear()
-        adapter.addAll(shown.map { c -> now(c.id)?.let { "${c.name}\n▶ $it" } ?: c.name })
+        adapter.addAll(shown.map { c -> (if (types.selectedItemPosition == 3) episode(c)?.groupValues?.get(1) else null) ?: now(c.id)?.let { "${c.name}\n▶ $it" } ?: c.name })
     }
 
     private fun label(address: String) = (Uri.parse(address).host ?: "Liste") + "-" + (address.hashCode() and 0xffff)

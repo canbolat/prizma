@@ -1,8 +1,13 @@
 <ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#66FFFFFF">
     <item android:top="4dp" android:bottom="4dp" android:left="3dp" android:right="3dp">
         <shape>
-            <gradient android:startColor="#6D4AE0" android:endColor="#1F8FB3" />
+            <gradient android:startColor="?android:attr/colorPrimary" android:endColor="?android:attr/colorAccent" />
             <corners android:radius="18dp" />
         </shape>
+    </item>
+    <item android:top="4dp" android:bottom="4dp" android:left="3dp" android:right="3dp">
+        <selector>
+            <item android:state_focused="true"><shape><stroke android:width="3dp" android:color="#FFD54A" /><corners android:radius="18dp" /></shape></item>
+        </selector>
     </item>
 </ripple>
