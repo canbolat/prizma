@@ -60,14 +60,8 @@ class Jobs : Service() {
 
     private fun notice(t: Task) = getSystemService(NotificationManager::class.java).notify(t.id, build(t))
 
-    private fun open(u: String, from: Long = 0, h: Map<String, String> = emptyMap()): HttpURLConnection {
-        val c = URL(u).openConnection() as HttpURLConnection
-        c.connectTimeout = 15000
-        c.readTimeout = 20000
-        h.forEach { (k, v) -> c.setRequestProperty(k, v) }
-        if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
-        return c
-    }
+    private fun open(u: String, from: Long = 0, h: Map<String, String> = emptyMap()): HttpURLConnection =
+        openUrl(u, if (from > 0) h + ("Range" to "bytes=$from-") else h)
 
     private fun hold(t: Task) { while (t.paused && !t.stopped) Thread.sleep(500) }
 

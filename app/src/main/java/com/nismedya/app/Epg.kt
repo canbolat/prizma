@@ -11,9 +11,7 @@ import java.util.zip.GZIPInputStream
 data class Programme(val start: Long, val end: Long, val title: String)
 
 fun loadEpg(url: String): Map<String, List<Programme>> {
-    val c = URL(url).openConnection()
-    c.connectTimeout = 15000
-    c.readTimeout = 30000
+    val c = openUrl(url)
     var input = BufferedInputStream(c.getInputStream())
     input.mark(2)
     val gzip = input.read() == 0x1f && input.read() == 0x8b

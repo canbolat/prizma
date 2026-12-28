@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
 
     private val pickMedia = registerForActivityResult(OpenDocument()) { if (it != null) play(it) }
     private val pickList = registerForActivityResult(OpenDocument()) { uri ->
-        if (uri != null) load("Dosya ${System.currentTimeMillis() / 1000}") { contentResolver.openInputStream(uri)!!.bufferedReader().readText() }
+        if (uri != null) load("Dosya ${System.currentTimeMillis() / 1000}") { decodeText(contentResolver.openInputStream(uri)!!.use { it.readBytes() }) }
     }
 
     override fun onCreate(state: Bundle?) {
@@ -843,11 +843,19 @@ class MainActivity : ComponentActivity() {
             .setNegativeButton("Vazgeç", null).show()
     }
 
-    private fun fetch(u: String): String {
-        val c = URL(u).openConnection()
-        c.connectTimeout = 15000
-        c.readTimeout = 30000
-        return c.getInputStream().bufferedReader().use { it.readText() }
+    private fun fetch(u: String): String = decodeText(openUrl(u).inputStream.use { it.readBytes() })
+
+    private fun reason(e: Throwable) = when (e) {
+        is java.net.UnknownHostException -> "Sunucu adresi bulunamadı. Adresi ve interneti kontrol edin."
+        is java.net.SocketTimeoutException -> "Sunucu zamanında yanıt vermedi."
+        is java.net.ConnectException -> "Sunucuya bağlanılamadı. Adres veya port yanlış olabilir."
+        is javax.net.ssl.SSLException -> "Güvenli bağlantı (HTTPS) kurulamadı."
+        is OutOfMemoryError -> "Liste bu telefon için çok büyük."
+        else -> if (e.message?.startsWith("Sunucu") == true) e.message!! else "Beklenmeyen hata: ${e.javaClass.simpleName}"
+    }
+
+    private fun failed(message: String) {
+        AlertDialog.Builder(this).setTitle("Liste yüklenemedi").setMessage(message).setPositiveButton("Tamam", null).show()
     }
 
     private fun load(name: String, source: () -> String) {
@@ -855,14 +863,18 @@ class MainActivity : ComponentActivity() {
         thread {
             try {
                 val text = source()
+                if ("#EXT-X-TARGETDURATION" in text || "#EXT-X-STREAM-INF" in text) {
+                    runOnUiThread { failed("Bu bir kanal listesi değil, tek bir yayın. Bağlantıyı Oynatıcı sekmesine yapıştırın.") }
+                    return@thread
+                }
                 val result = parse(text)
                 if (result.isNotEmpty()) {
                     File(listDir, "$name.m3u").writeText(text)
                     prefs.edit().putString("current", "$name.m3u").apply()
                 }
-                runOnUiThread { if (result.isEmpty()) toast("Listede kanal yok") else show(result) }
-            } catch (e: Exception) {
-                runOnUiThread { toast("Liste alınamadı") }
+                runOnUiThread { if (result.isEmpty()) failed("Gelen dosyada kanal bulunamadı. Bağlantı, kullanıcı adı ve şifreyi kontrol edin.") else show(result) }
+            } catch (e: Throwable) {
+                runOnUiThread { failed(reason(e)) }
             }
         }
     }
@@ -884,7 +896,8 @@ class MainActivity : ComponentActivity() {
                 logo = Regex("tvg-logo=\"([^\"]*)\"").find(line)?.groupValues?.get(1) ?: ""
                 name = line.substring(line.lastIndexOf('"') + 1).substringAfter(',').trim()
                 group = Regex("group-title=\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifEmpty { null } ?: "Diğer"
-            } else if (line.isNotEmpty() && !line.startsWith("#") && name.isNotEmpty()) {
+            } else if (line.isNotEmpty() && !line.startsWith("#") && (name.isNotEmpty() || "://" in line)) {
+                if (name.isEmpty()) name = line.substringBefore('?').substringAfterLast('/')
                 val webPage = listOf("youtube.com/", "youtu.be/", "twitch.tv/", "dailymotion.com/video").any { it in line }
                 if (!webPage) out.add(Channel(name, group, line, id, catchup, logo))
                 if (options.isNotEmpty()) Jobs.headers[line] = options.toMap()
@@ -1008,9 +1021,7 @@ class MainActivity : ComponentActivity() {
 
     private fun loadLogo(url: String) = loader.execute {
         runCatching {
-            val c = java.net.URL(url).openConnection()
-            c.connectTimeout = 8000
-            c.readTimeout = 8000
+            val c = openUrl(url)
             val bytes = c.getInputStream().use { it.readBytes() }
             val o = android.graphics.BitmapFactory.Options()
             o.inJustDecodeBounds = true
@@ -1065,7 +1076,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         val intent = Intent(this, Jobs::class.java).putExtra("url", u)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
-        toast("Başladı. İndirmeler düğmesinden yönetebilirsiniz.")
+        toast("Başladı. İndirme düğmesinden yönetebilirsiniz.")
     }
 
     private fun guide(url: String) {

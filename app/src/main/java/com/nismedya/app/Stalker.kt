@@ -20,7 +20,8 @@ class Stalker(private val portal: String, private val mac: String) {
     }
 
     private fun connect() {
-        val root = portal.trimEnd('/').removeSuffix("/c")
+        val address = if ("://" in portal.trim()) portal.trim() else "http://${portal.trim()}"
+        val root = address.trimEnd('/').removeSuffix("/c")
         for (path in listOf("/portal.php", "/server/load.php", "/stalker_portal/server/load.php")) {
             base = root + path
             val found = runCatching { get("type=stb&action=handshake&token=").getJSONObject("js").getString("token") }.getOrNull()
