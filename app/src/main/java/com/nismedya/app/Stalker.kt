@@ -47,12 +47,31 @@ class Stalker(private val portal: String, private val mac: String) {
             out.append("#EXTINF:-1 group-title=\"$group\",${c.optString("name")}\n")
             out.append("stalker://${Uri.encode(c.optString("cmd"))}\n")
         }
+        runCatching {
+            var page = 1
+            var pages = 1
+            while (page <= pages && page <= 30) {
+                val js = get("type=vod&action=get_ordered_list&p=$page").getJSONObject("js")
+                val per = js.optInt("max_page_items", 14).coerceAtLeast(1)
+                pages = (js.optInt("total_items") + per - 1) / per
+                val data = js.getJSONArray("data")
+                for (i in 0 until data.length()) {
+                    val v = data.getJSONObject(i)
+                    if (v.optString("is_series") == "1") continue
+                    out.append("#EXTINF:-1 group-title=\"Filmler\",${v.optString("name")}\n")
+                    out.append("stalker://vod/${Uri.encode(v.optString("cmd"))}\n")
+                }
+                page++
+            }
+        }
         return out.toString()
     }
 
     fun link(url: String): String {
         connect()
-        val cmd = Uri.encode(Uri.decode(url.removePrefix("stalker://")))
-        return get("type=itv&action=create_link&cmd=$cmd").getJSONObject("js").getString("cmd").substringAfterLast(' ')
+        val vod = url.startsWith("stalker://vod/")
+        val cmd = Uri.encode(Uri.decode(url.removePrefix(if (vod) "stalker://vod/" else "stalker://")))
+        val type = if (vod) "vod" else "itv"
+        return get("type=$type&action=create_link&cmd=$cmd").getJSONObject("js").getString("cmd").substringAfterLast(' ')
     }
 }

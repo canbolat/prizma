@@ -20,6 +20,8 @@ class Jobs : Service() {
     companion object {
         val tasks = java.util.concurrent.ConcurrentHashMap<Int, Task>()
         private var lastId = 1
+        val results = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val cookies = java.util.concurrent.ConcurrentHashMap<String, String>()
         val headers = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
     }
 
@@ -35,9 +37,15 @@ class Jobs : Service() {
                 tasks[t.id] = t
                 val minutes = i?.getIntExtra("minutes", 0) ?: 0
                 if (minutes > 0) android.os.Handler(mainLooper).postDelayed({ t.stopped = true }, minutes * 60_000L)
-                startForeground(1, build(null))
-                notice(t)
-                thread { work(t) }
+                try {
+                    startForeground(1, build(null))
+                    notice(t)
+                    thread { work(t) }
+                } catch (e: Exception) {
+                    saveError(this, android.util.Log.getStackTraceString(e))
+                    tasks.remove(t.id)
+                    results.add(0, "${t.name}: başlatılamadı (${e.javaClass.simpleName})")
+                }
             }
         }
         if (tasks.isEmpty()) stopSelf()
@@ -50,7 +58,7 @@ class Jobs : Service() {
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "jobs") else Notification.Builder(this)
         b.setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle(t?.name ?: "Prizma")
             .setContentText(if (t?.paused == true) "Duraklatıldı" else "Sürüyor")
-        if (t != null) for ((label, a) in listOf("Duraklat / Devam" to "pause", "Durdur" to "stop")) {
+        if (t != null) for ((label, a) in listOf(tr("Duraklat / Devam") to "pause", tr("Durdur") to "stop")) {
             val intent = Intent(this, Jobs::class.java).setAction(a).putExtra("id", t.id)
             val pending = PendingIntent.getService(this, t.id * 2 + if (a == "stop") 1 else 0, intent, PendingIntent.FLAG_IMMUTABLE)
             b.addAction(Notification.Action.Builder(null, label, pending).build())
@@ -66,19 +74,45 @@ class Jobs : Service() {
     private fun hold(t: Task) { while (t.paused && !t.stopped) Thread.sleep(500) }
 
     private fun work(t: Task) {
-        var message = "Tamamlandı"
+        var message = tr("Tamamlandı")
         try {
-            if (t.url.substringBefore('?').endsWith(".m3u8")) hls(t) else direct(t)
-        } catch (e: Exception) {
+            if (t.url.substringBefore('?').endsWith(".mpd")) dash(t) else if (isPlaylist(t)) hls(t) else direct(t)
+        } catch (e: Throwable) {
+            saveError(this, android.util.Log.getStackTraceString(e))
             message = e.message ?: "Bağlantı kesildi"
         }
         android.os.Handler(mainLooper).post {
             android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
             tasks.remove(t.id)
+            results.add(0, "${t.name}: $message")
             getExternalFilesDir(null)?.listFiles()?.filter { it.isFile && it.length() == 0L && tasks.isEmpty() }?.forEach { it.delete() }
             getSystemService(NotificationManager::class.java).cancel(t.id)
             if (tasks.isEmpty()) { stopForeground(true); stopSelf() }
         }
+    }
+
+    private fun headersFor(t: Task, address: String): Map<String, String> {
+        val h = headers[t.url].orEmpty()
+        val cookie = cookies[t.url]
+        return if (cookie != null && URL(address).host == URL(t.url).host) h + ("Cookie" to cookie) else h
+    }
+
+    private fun isPlaylist(t: Task): Boolean {
+        if (t.url.substringBefore('?').endsWith(".m3u8")) return true
+        val c = open(t.url, h = headersFor(t, t.url))
+        val start = ByteArray(7)
+        val n = c.inputStream.use { java.io.DataInputStream(it).read(start) }
+        c.disconnect()
+        return n > 0 && String(start, 0, n) == "#EXTM3U"
+    }
+
+    private fun publish(file: File) {
+        if (Build.VERSION.SDK_INT < 29 || file.length() == 0L) return
+        val values = android.content.ContentValues()
+        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+        values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Prizma")
+        val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+        contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
     }
 
     private fun target(ext: String) = File(getExternalFilesDir(null), "prizma-${System.nanoTime()}.$ext")
@@ -88,7 +122,7 @@ class Jobs : Service() {
         val file = target(url.substringBefore('?').substringAfterLast('/').substringAfterLast('.', "ts").take(4))
         while (!t.stopped) {
             hold(t)
-            val c = open(url, file.length(), headers[t.url].orEmpty())
+            val c = open(url, file.length(), headersFor(t, url))
             val append = c.responseCode == 206
             var ended = false
             c.inputStream.use { input -> FileOutputStream(file, append).use { out ->
@@ -101,6 +135,7 @@ class Jobs : Service() {
             } }
             if (ended) break
         }
+        publish(file)
     }
 
     private fun fetch(u: String, h: Map<String, String>): ByteArray {
@@ -115,35 +150,67 @@ class Jobs : Service() {
         }
     }
 
+    private fun dash(t: Task) {
+        val xml = open(t.url, h = headersFor(t, t.url)).inputStream.bufferedReader().use { it.readText() }
+        val base = "prizma-${System.nanoTime()}"
+        for (track in parseDash(xml, t.url)) {
+            val file = File(getExternalFilesDir(null), "$base.${if (track.audio) "ses" else "mp4"}")
+            for (u in track.urls) {
+                hold(t)
+                if (t.stopped) break
+                // tek dosyalık izler parça parça diske yazılır
+                open(u, h = headersFor(t, u)).inputStream.use { input -> FileOutputStream(file, true).use { input.copyTo(it) } }
+            }
+            publish(file)
+        }
+    }
+
     private fun hls(t: Task) {
         var url = t.url
-        val h = headers[t.url].orEmpty()
-        var text = open(url, h = h).inputStream.bufferedReader().use { it.readText() }
+        var audio: String? = null
+        val text = open(url, h = headersFor(t, url)).inputStream.bufferedReader().use { it.readText() }
         if ("#EXT-X-STREAM-INF" in text) {
             val lines = text.lines().map { it.trim() }
             val best = lines.indices.filter { lines[it].startsWith("#EXT-X-STREAM-INF") }.maxByOrNull {
                 Regex("[:,]BANDWIDTH=(\\d+)").find(lines[it])?.groupValues?.get(1)?.toLong() ?: 0L
             }!!
+            val group = Regex("AUDIO=\"([^\"]+)\"").find(lines[best])?.groupValues?.get(1)
+            if (group != null) {
+                val tracks = lines.filter { it.startsWith("#EXT-X-MEDIA:") && "TYPE=AUDIO" in it && "GROUP-ID=\"$group\"" in it && "URI=" in it }
+                val track = tracks.firstOrNull { "DEFAULT=YES" in it } ?: tracks.firstOrNull()
+                audio = track?.let { Regex("URI=\"([^\"]+)\"").find(it)?.groupValues?.get(1) }?.let { URL(URL(url), it).toString() }
+            }
             url = URL(URL(url), lines[best + 1]).toString()
         }
+        val base = "prizma-${System.nanoTime()}"
+        var audioError: Exception? = null
+        val side = audio?.let { a -> thread {
+            try { segments(t, a, base, "ses") } catch (e: Exception) { audioError = e }
+        } }
+        segments(t, url, base, null)
+        side?.join()
+        audioError?.let { throw Exception("Görüntü kaydedildi, ses kaydedilemedi") }
+    }
+
+    private fun segments(t: Task, url: String, base: String, suffix: String?) {
         var next = 0L
         var file: File? = null
         while (!t.stopped) {
             hold(t)
-            text = open(url, h = h).inputStream.bufferedReader().use { it.readText() }
-            if (Regex("#EXT-X-KEY:METHOD=(?!NONE)").containsMatchIn(text)) throw Exception("Şifreli yayın kaydedilemez")
+            val text = open(url, h = headersFor(t, url)).inputStream.bufferedReader().use { it.readText() }
+            if (Regex("#EXT-X-KEY:METHOD=(?!NONE)").containsMatchIn(text)) throw Exception(tr("Şifreli yayın kaydedilemez"))
             if ("#EXT-X-BYTERANGE" in text) throw Exception("Bu yayın biçimi desteklenmiyor")
             val lines = text.lines().map { it.trim() }
             val map = Regex("#EXT-X-MAP:URI=\"([^\"]+)\"").find(text)?.groupValues?.get(1)
-            val out = file ?: target(if (map == null) "ts" else "mp4").also { f ->
+            val out = file ?: File(getExternalFilesDir(null), "$base.${suffix ?: if (map == null) "ts" else "mp4"}").also { f ->
                 file = f
-                if (map != null) f.appendBytes(open(URL(URL(url), map).toString(), h = h).inputStream.use { it.readBytes() })
+                if (map != null) f.appendBytes(fetch(URL(URL(url), map).toString(), headersFor(t, url)))
             }
             var seq = lines.firstOrNull { it.startsWith("#EXT-X-MEDIA-SEQUENCE:") }?.substringAfter(':')?.toLong() ?: 0L
             for (line in lines.filter { it.isNotEmpty() && !it.startsWith("#") }) {
                 if (seq >= next && !t.stopped) {
                     hold(t)
-                    out.appendBytes(fetch(URL(URL(url), line).toString(), h))
+                    out.appendBytes(fetch(URL(URL(url), line).toString(), headersFor(t, url)))
                     next = seq + 1
                 }
                 seq++
@@ -151,5 +218,6 @@ class Jobs : Service() {
             if ("#EXT-X-ENDLIST" in text) break
             Thread.sleep(3000)
         }
+        file?.let { publish(it) }
     }
 }

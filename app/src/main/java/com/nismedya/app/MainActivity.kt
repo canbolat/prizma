@@ -32,9 +32,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var web: WebView
     private lateinit var address: EditText
     private lateinit var search: EditText
-    private lateinit var groups: Spinner
+    private lateinit var chips: LinearLayout
+    private lateinit var typeBar: LinearLayout
+    private var typeSel = 1
+    private lateinit var grid: GridView
+    private lateinit var empty: Button
+    private lateinit var loading: ProgressBar
+    private lateinit var home: GridView
+    private lateinit var nextAdapter: ArrayAdapter<String>
+    private var next = listOf<Channel>()
+    private var groupSel = "Tümü"
     private var epg = mapOf<String, List<Programme>>()
-    private lateinit var types: Spinner
     private var unlocked = false
     private lateinit var info: TextView
     private lateinit var shield: FrameLayout
@@ -83,13 +91,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(state: Bundle?) {
-        Thread.setDefaultUncaughtExceptionHandler { _, error ->
-            startActivity(Intent(applicationContext, CrashActivity::class.java)
-                .putExtra("trace", android.util.Log.getStackTraceString(error).take(4000))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-            android.os.Process.killProcess(android.os.Process.myPid())
-        }
         setTheme(listOf(R.style.Prizma, R.style.PrizmaGreen, R.style.PrizmaLight).getOrElse(prefs.getInt("theme", 0)) { R.style.Prizma })
+        english = prefs.getString("lang", null)?.let { it == "en" } ?: (java.util.Locale.getDefault().language != "tr")
         super.onCreate(state)
         player = ExoPlayer.Builder(this).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
             androidx.media3.datasource.DefaultDataSource.Factory(this, http))).build()
@@ -117,67 +120,52 @@ class MainActivity : ComponentActivity() {
         view.setFullscreenButtonClickListener { fullscreen(it) }
         info = TextView(this)
         info.setPadding(40, 4, 40, 4)
-        val playerTop = column(
-            row(address, primary("Oynat") { address.value().let { if (it.isNotEmpty()) play(Uri.parse(it)) } }),
-            row(tile("Dosya", R.drawable.i_file) { pickMedia.launch(arrayOf("video/*", "audio/*")) },
-                tile("Kaydet", R.drawable.i_rec) { job(address.value()) },
-                tile("İndirme", R.drawable.i_down) { active() },
-                tile("Kayıtlar", R.drawable.i_lib) { recordings() },
-                tile("Araçlar", R.drawable.i_more) { tools() }))
-        playerTop.setPadding(16, 0, 16, 8)
-        (address.layoutParams as LinearLayout.LayoutParams).weight = 3f
+        nextAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf<String>())
+        val nextList = ListView(this)
+        nextList.adapter = nextAdapter
+        nextList.setOnItemClickListener { _, _, i, _ -> val c = next[i]; openChannel(c); upNext(c) }
+        val playerTop = column(TextView(this).apply {
+            text = tr("Sıradaki kanallar")
+            textSize = 16f
+            setPadding(dp(16), dp(8), dp(16), dp(4))
+        }, fill = nextList)
         bars.add(playerTop)
 
-        search = input("Kanal ara")
+        search = input(tr("Kanal ara"))
         search.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) = filter()
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
-        groups = Spinner(this)
-        groups.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) = filter()
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-        }
         adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, mutableListOf<String>()) {
-            override fun getView(position: Int, old: View?, parent: android.view.ViewGroup): View {
-                val v = super.getView(position, old, parent) as TextView
-                val url = shown.getOrNull(position)?.logo ?: ""
-                val icon = logos.get(url)?.let { android.graphics.drawable.BitmapDrawable(resources, it) }
-                icon?.setBounds(0, 0, 96, 96)
-                v.setCompoundDrawables(icon, null, null, null)
-                v.compoundDrawablePadding = 24
-                v.setBackgroundResource(R.drawable.card)
-                v.setPadding(48, 28, 40, 28)
-                if (icon == null && url.startsWith("http") && asked.add(url)) loadLogo(url)
-                return v
-            }
+            override fun getView(position: Int, old: View?, parent: android.view.ViewGroup): View = card(position)
         }
-        types = Spinner(this)
-        types.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Hepsi", "Canlı TV", "Filmler", "Diziler"))
-        types.onItemSelectedListener = groups.onItemSelectedListener
-        val list = ListView(this)
+        val list = GridView(this)
+        grid = list
         list.adapter = adapter
         list.setDrawSelectorOnTop(true)
-        list.divider = null
-        list.setOnItemClickListener { _, _, i, _ ->
+                list.setOnItemClickListener { _, _, i, _ ->
             val c = shown[i]
             val recent = listOf(c.url) + saved("recent").filter { it != c.url }
             prefs.edit().putString("recent", recent.take(20).joinToString("\n")).apply()
-            val series = if (types.selectedItemPosition == 3) episode(c)?.groupValues?.get(1) else null
-            if (series != null) seasons(series) else openChannel(c)
+            val series = if (typeSel == 3) episode(c)?.groupValues?.get(1) else null
+            if (series != null) seasons(series) else { openChannel(c); upNext(c) }
         }
         list.setOnItemLongClickListener { _, _, i, _ ->
             val c = shown[i]
-            AlertDialog.Builder(this).setItems(arrayOf("Favori ekle / çıkar", "Geçmiş yayın", "Program akışı", "Kayıt zamanla")) { _, n ->
+            AlertDialog.Builder(this).setItems(arrayOf(tr("Favori ekle / çıkar"), tr("Geçmiş yayın"), tr("Program akışı"), tr("Kayıt zamanla"))) { _, n ->
                 when (n) { 0 -> favorite(c.url); 1 -> catchUp(c); 2 -> schedule(c); else -> plan(c) }
             }.show()
             true
         }
 
-        page = input("Adres veya arama")
+        page = input(tr("Adres veya arama"))
         webs = FrameLayout(this)
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        home = GridView(this)
+        home.numColumns = 3
+        page.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
+        page.setOnEditorActionListener { _, _, _ -> go(); true }
         newTab()
 
 
@@ -185,26 +173,53 @@ class MainActivity : ComponentActivity() {
         listOf(
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(stage(), LinearLayout.LayoutParams(-1, 0, 1f))
+                addView(FrameLayout(context).apply {
+                    addView(stage())
+                    val icons = row(icon(R.drawable.i_web) { ask("Bağlantı aç") { u -> if (u[0].isNotEmpty()) watch(u[0]) } },
+                        icon(R.drawable.i_file) { pickMedia.launch(arrayOf("video/*", "audio/*")) },
+                        icon(R.drawable.i_rec) { job(address.value()) }, icon(R.drawable.i_down) { active() },
+                        icon(R.drawable.i_lib) { recordings() }, icon(R.drawable.i_more) { tools() })
+                    addView(icons, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.TOP))
+                    view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { icons.visibility = it })
+                }, LinearLayout.LayoutParams(-1, 0, 3f))
                 addView(info)
-                addView(playerTop)
+                addView(playerTop, LinearLayout.LayoutParams(-1, 0, 2f))
             },
-            column(row(primary("+ Liste ekle") { addList() }, button("Listelerim") { lists() }, button("Rehber") { ask("XMLTV rehber bağlantısı") { u -> guide(u[0]) } }),
-                search, row(types, groups), fill = list),
-            column(row(page, primary("Git") { go() }).also { (page.layoutParams as LinearLayout.LayoutParams).weight = 4f },
-                row(button("‹") { if (web.canGoBack()) web.goBack() }, button("›") { if (web.canGoForward()) web.goForward() },
-                    button("⟳") { web.reload() },
-                    primary("Yakalananlar (0)") { showCaptured() }.also { capturedButton = it },
-                    button("⋮") { browserMenu() }).also { (capturedButton.layoutParams as LinearLayout.LayoutParams).weight = 3f },
-                progress, fill = webs)
+            column(row(search, button("⋮") { channelMenu() }).also { (search.layoutParams as LinearLayout.LayoutParams).weight = 5f },
+                typeRow(), android.widget.HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    chips = LinearLayout(context)
+                    addView(chips)
+                }, fill = FrameLayout(this).apply {
+                    addView(list)
+                    empty = button(tr("Henüz listen yok\nListe eklemek için dokun")) { addList() }
+                    addView(empty, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER))
+                    loading = ProgressBar(context)
+                    loading.visibility = View.GONE
+                    addView(loading, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER))
+                }),
+            column(row(button("‹") { if (web.canGoBack()) web.goBack() }, page, button("⟳") { web.reload() }, button("⋮") { browserMenu() })
+                .also { (page.layoutParams as LinearLayout.LayoutParams).weight = 5f }, progress, fill = FrameLayout(this).apply {
+                    addView(webs)
+                    addView(home)
+                    capturedButton = primary("Yakalananlar (0)") { showCaptured() }
+                    capturedButton.visibility = View.GONE
+                    capturedButton.addTextChangedListener(object : TextWatcher {
+                        override fun afterTextChanged(t: Editable?) { capturedButton.visibility = if ("(0)" in t.toString()) View.GONE else View.VISIBLE }
+                        override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+                        override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+                    })
+                    addView(capturedButton, FrameLayout.LayoutParams(-2, dp(56), android.view.Gravity.BOTTOM or android.view.Gravity.END))
+                })
             , settings()
         ).forEach { panels.add(it); content.addView(it) }
 
-        val nav = row(tile("Oynatıcı", R.drawable.i_play) { tab(0) }, tile("Kanallar", R.drawable.i_tv) { tab(1) },
-            tile("Tarayıcı", R.drawable.i_web) { tab(2) }, tile("Ayarlar", R.drawable.i_set) { tab(3) })
+        val nav = row(tile(tr("Oynatıcı"), R.drawable.i_play) { tab(0) }, tile(tr("Kanallar"), R.drawable.i_tv) { tab(1) },
+            tile(tr("Tarayıcı"), R.drawable.i_web) { tab(2) }, tile(tr("Ayarlar"), R.drawable.i_set) { tab(3) })
         for (n in 0 until nav.childCount) nav.getChildAt(n).background = null
         val header = TextView(this).apply {
-            text = "Prizma"
+            text = "‹  Prizma"
+            setOnClickListener { onBackPressedDispatcher.onBackPressed() }
             textSize = 20f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setPadding(36, 24, 36, 12)
@@ -219,6 +234,12 @@ class MainActivity : ComponentActivity() {
             addView(nav)
         })
         tab(prefs.getInt("start", 0))
+        background = prefs.getBoolean("bg", false)
+        if (background) {
+            val service = Intent(this, Background::class.java)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
+        }
+        refresh(false)
         shared(intent)
 
         val legacy = File(filesDir, "list.m3u")
@@ -227,11 +248,11 @@ class MainActivity : ComponentActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (shield.visibility == View.VISIBLE) toast("Ekran kilitli")
+                if (shield.visibility == View.VISIBLE) toast(tr("Ekran kilitli"))
                 else if (custom != null) closeCustom()
                 else if (full) fullscreen(false)
                 else if (panels[2].visibility == View.VISIBLE && web.canGoBack()) web.goBack()
-                else finish()
+                else backTab()
             }
         })
     }
@@ -254,13 +275,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun addList() {
-        val items = arrayOf("M3U bağlantısı", "M3U dosyası", "Xtream (kullanıcı adı)", "Stalker portal", "Hazır listeler")
-        AlertDialog.Builder(this).setTitle("Liste ekle").setItems(items) { _, i ->
+        val items = arrayOf(tr("M3U bağlantısı"), tr("M3U dosyası"), tr("Xtream (kullanıcı adı)"), tr("Stalker portal"), tr("Hazır listeler"))
+        AlertDialog.Builder(this).setTitle(tr("Liste ekle")).setItems(items) { _, i ->
             when (i) {
-                0 -> ask("M3U bağlantısı") { u -> load(label(u[0])) { fetch(u[0]) } }
+                0 -> ask(tr("M3U bağlantısı")) { u -> load(label(u[0]), u[0]) { fetch(u[0]) } }
                 1 -> pickList.launch(arrayOf("*/*"))
-                2 -> ask("Sunucu (http://adres:port)", "Kullanıcı adı", "Şifre") { x ->
-                    load(label(x[0])) { fetch("${x[0].trimEnd('/')}/get.php?username=${Uri.encode(x[1])}&password=${Uri.encode(x[2])}&type=m3u_plus&output=ts") }
+                2 -> ask("Sunucu (http://adres:port)", tr("Kullanıcı adı"), tr("Şifre")) { x ->
+                    val source = "${x[0].trimEnd('/')}/get.php?username=${Uri.encode(x[1])}&password=${Uri.encode(x[2])}&type=m3u_plus&output=ts"
+                    load(label(x[0]), source) { fetch(source) }
                 }
                 3 -> ask("Portal (http://adres:port/c)", "MAC adresi (00:1A:79:…)") { x ->
                     load(label(x[0])) { Stalker(x[0], x[1].uppercase()).playlist() }
@@ -271,13 +293,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun browserMenu() {
-        val items = arrayOf("Sekmeler", "Yer imi ekle", "Yer imleri", "Geçmiş", "Gizlilik")
+        val items = arrayOf(tr("İleri"), tr("Sekmeler"), tr("Yer imi ekle"), tr("Yer imleri"), tr("Geçmiş"), tr("Gizlilik"))
         AlertDialog.Builder(this).setItems(items) { _, i ->
             when (i) {
-                0 -> tabMenu()
-                1 -> web.url?.let { u -> keep("marks", listOf(u) + saved("marks").filter { it != u }); toast("Yer imi eklendi") }
-                2 -> pages("marks")
-                3 -> pages("history")
+                0 -> if (web.canGoForward()) web.goForward()
+                1 -> tabMenu()
+                2 -> web.url?.let { u -> keep("marks", listOf(u) + saved("marks").filter { it != u }); toast("Yer imi eklendi") }
+                3 -> pages("marks")
+                4 -> pages("history")
                 else -> privacy()
             }
             Unit
@@ -295,7 +318,29 @@ class MainActivity : ComponentActivity() {
         if (fill != null) addView(fill, LinearLayout.LayoutParams(-1, 0, 1f))
     }
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
-    private fun tab(n: Int) = panels.forEachIndexed { i, p ->
+    private val tabHistory = mutableListOf<Int>()
+    private var currentTab = -1
+    private var lastBack = 0L
+
+    private fun tab(n: Int) {
+        if (currentTab >= 0 && currentTab != n) tabHistory.add(currentTab)
+        currentTab = n
+        showTab(n)
+    }
+
+    private fun backTab() {
+        if (currentTab == 1 && search.text.isNotEmpty()) search.setText("")
+        else if (tabHistory.isNotEmpty()) {
+            currentTab = tabHistory.removeAt(tabHistory.lastIndex)
+            showTab(currentTab)
+        } else if (System.currentTimeMillis() - lastBack < 2000) finish()
+        else {
+            lastBack = System.currentTimeMillis()
+            toast(tr("Çıkmak için tekrar geri basın"))
+        }
+    }
+
+    private fun showTab(n: Int) = panels.forEachIndexed { i, p ->
         p.visibility = if (i == n) View.VISIBLE else View.GONE
         val item = (bars.last() as LinearLayout).getChildAt(i) as Button
         val value = android.util.TypedValue()
@@ -332,20 +377,22 @@ class MainActivity : ComponentActivity() {
         val items = saved(key)
         if (items.isEmpty()) return toast("Liste boş")
         AlertDialog.Builder(this).setItems(items.toTypedArray()) { _, i -> web.loadUrl(items[i]) }
-            .setNegativeButton("Tümünü sil") { _, _ -> keep(key, emptyList()) }.show()
+            .setNegativeButton(tr("Tümünü sil")) { _, _ -> keep(key, emptyList()) }.show()
     }
 
     private fun settings(): View {
         val items = listOf<Pair<String, () -> Unit>>(
-            "Arka planda çalma (aç / kapat)" to { toggleBackground() },
-            "Uyku zamanlayıcısı" to { sleep() },
-            "Açılış ekranı" to { startScreen() },
-            "Ebeveyn kilidi (aç / kapat)" to { lock() },
-            "PIN değiştir" to { changePin() },
-            "Tema ve renk" to { themes() },
-            "Tarayıcı gizliliği" to { privacy() },
-            "Yedekle" to { saveBackup.launch("prizma-yedek.json") },
-            "Yedekten geri yükle" to { openBackup.launch(arrayOf("*/*")) }
+            "Dil / Language" to { language() },
+            "Son hata" to { showError() },
+            tr("Arka planda çalma (aç / kapat)") to { toggleBackground() },
+            tr("Uyku zamanlayıcısı") to { sleep() },
+            tr("Açılış ekranı") to { startScreen() },
+            tr("Ebeveyn kilidi (aç / kapat)") to { lock() },
+            tr("PIN değiştir") to { changePin() },
+            tr("Tema ve renk") to { themes() },
+            tr("Tarayıcı gizliliği") to { privacy() },
+            tr("Yedekle") to { saveBackup.launch("prizma-yedek.json") },
+            tr("Yedekten geri yükle") to { openBackup.launch(arrayOf("*/*")) }
         )
         val list = ListView(this)
         list.divider = null
@@ -358,7 +405,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startScreen() {
-        AlertDialog.Builder(this).setItems(arrayOf("Oynatıcı", "Kanallar", "Tarayıcı")) { _, i ->
+        AlertDialog.Builder(this).setItems(arrayOf(tr("Oynatıcı"), tr("Kanallar"), tr("Tarayıcı"))) { _, i ->
             prefs.edit().putInt("start", i).apply()
             toast("Kaydedildi")
         }.show()
@@ -393,6 +440,7 @@ class MainActivity : ComponentActivity() {
 
     private fun toggleBackground() {
         background = !background
+        prefs.edit().putBoolean("bg", background).apply()
         val service = Intent(this, Background::class.java)
         if (!background) stopService(service)
         else {
@@ -404,7 +452,7 @@ class MainActivity : ComponentActivity() {
 
     private fun sleep() {
         val minutes = listOf(0, 15, 30, 60, 90)
-        AlertDialog.Builder(this).setItems(minutes.map { if (it == 0) "Kapat" else "$it dakika" }.toTypedArray()) { _, i ->
+        AlertDialog.Builder(this).setItems(minutes.map { if (it == 0) tr("Kapat") else "$it dakika" }.toTypedArray()) { _, i ->
             timer.removeCallbacksAndMessages(null)
             if (i > 0) timer.postDelayed({ player.pause() }, minutes[i] * 60_000L)
             toast(if (i > 0) "Zamanlayıcı kuruldu" else "Zamanlayıcı kapalı")
@@ -449,7 +497,7 @@ class MainActivity : ComponentActivity() {
                 if (v === web) page.setText(url ?: "")
                 if (!incognito && url?.startsWith("http") == true) keep("history", listOf(url) + saved("history").filter { it != url })
             }
-            override fun onPageStarted(v: WebView?, url: String?, icon: android.graphics.Bitmap?) { if (v === web) { captured.clear(); if (::capturedButton.isInitialized) capturedButton.text = "Yakalananlar (0)" } }
+            override fun onPageStarted(v: WebView?, url: String?, icon: android.graphics.Bitmap?) { if (v === web) { home.visibility = View.GONE; captured.clear(); if (::capturedButton.isInitialized) capturedButton.text = "Yakalananlar (0)" } }
             override fun shouldInterceptRequest(v: WebView?, r: WebResourceRequest): WebResourceResponse? {
                 val u = r.url.toString()
                 val host = r.url.host ?: ""
@@ -458,6 +506,7 @@ class MainActivity : ComponentActivity() {
                 if (listOf(".m3u8", ".mpd", ".mp4").any { r.url.path?.endsWith(it) == true } && v === web && u !in captured) {
                     val keep = r.requestHeaders.filterKeys { it.lowercase() in listOf("referer", "user-agent", "origin") }
                     Jobs.headers[u] = keep
+                    CookieManager.getInstance().getCookie(u)?.let { Jobs.cookies[u] = it }
                     captured.add(u)
                     runOnUiThread { capturedButton.text = "Yakalananlar (${captured.size})" }
                 }
@@ -491,6 +540,7 @@ class MainActivity : ComponentActivity() {
         web = tabs[n]
         tabs.forEach { it.visibility = if (it === web) View.VISIBLE else View.GONE }
         page.setText(web.url ?: "")
+        renderHome()
         progress.visibility = View.GONE
         captured.clear()
         if (::capturedButton.isInitialized) capturedButton.text = "Yakalananlar (0)"
@@ -500,11 +550,11 @@ class MainActivity : ComponentActivity() {
         val links = captured.toList()
         if (links.isEmpty()) return toast("Henüz yayın yakalanmadı. Sayfadaki videoyu başlatın.")
         val names = links.map { it.substringBefore('?').substringAfterLast('/') + "\n" + (Uri.parse(it).host ?: "") }
-        AlertDialog.Builder(this).setTitle("Yakalanan yayınlar").setItems(names.toTypedArray()) { _, i -> actions(links[i]) }.show()
+        AlertDialog.Builder(this).setTitle(tr("Yakalanan yayınlar")).setItems(names.toTypedArray()) { _, i -> actions(links[i]) }.show()
     }
 
     private fun actions(u: String) {
-        val items = arrayOf("▶ Prizma'da izle", "● İzle ve kaydet", "⇩ İndir / Kaydet", "↗ Başka oynatıcıda aç", "⧉ Bağlantıyı kopyala")
+        val items = arrayOf(tr("▶ Prizma'da izle"), tr("● İzle ve kaydet"), tr("⇩ İndir / Kaydet"), tr("↗ Başka oynatıcıda aç"), tr("⧉ Bağlantıyı kopyala"))
         AlertDialog.Builder(this).setItems(items) { _, i ->
             when (i) {
                 0 -> watch(u)
@@ -593,7 +643,7 @@ class MainActivity : ComponentActivity() {
     private fun webDownload(url: String, agent: String, disposition: String?, type: String?) {
         if (!url.startsWith("http")) return toast("Bu dosya indirilemiyor")
         val name = URLUtil.guessFileName(url, disposition, type)
-        AlertDialog.Builder(this).setMessage("$name indirilsin mi?").setNegativeButton("Vazgeç", null)
+        AlertDialog.Builder(this).setMessage("$name indirilsin mi?").setNegativeButton(tr("Vazgeç"), null)
             .setPositiveButton("İndir") { _, _ ->
                 val r = android.app.DownloadManager.Request(Uri.parse(url))
                     .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -624,7 +674,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun tools() {
-        val items = arrayOf("Ekran oranı", "Altyazı dosyası yükle", "Ekranı kilitle", "Ekolayzır", "Ses güçlendirme", "Müzik kitaplığı")
+        val items = arrayOf(tr("Ekran oranı"), tr("Altyazı dosyası yükle"), tr("Ekranı kilitle"), tr("Ekolayzır"), tr("Ses güçlendirme"), tr("Müzik kitaplığı"), tr("Televizyona yansıt"))
         AlertDialog.Builder(this).setItems(items) { _, i ->
             when (i) {
                 0 -> aspect()
@@ -632,7 +682,9 @@ class MainActivity : ComponentActivity() {
                 2 -> { fullscreen(true); view.useController = false; shield.visibility = View.VISIBLE }
                 3 -> equalize()
                 4 -> amplify()
-                else -> openLibrary()
+                5 -> openLibrary()
+                else -> try { startActivity(Intent(android.provider.Settings.ACTION_CAST_SETTINGS)) }
+                    catch (e: Exception) { toast("Bu telefonda yansıtma ayarı açılamadı") }
             }
         }.show()
     }
@@ -648,6 +700,21 @@ class MainActivity : ComponentActivity() {
             val list = bySeason.getValue(numbers[i]).sortedBy { episode(it)!!.groupValues[3].toInt() }
             AlertDialog.Builder(this).setTitle("$series - Sezon ${numbers[i]}")
                 .setItems(list.map { "Bölüm ${episode(it)!!.groupValues[3].toInt()}" }.toTypedArray()) { _, n -> openChannel(list[n]) }.show()
+        }.show()
+    }
+
+    private fun showError() {
+        val text = lastError(this).ifEmpty { "Kayıtlı hata yok" }
+        AlertDialog.Builder(this).setTitle("Son hata").setMessage(text).setPositiveButton("Kopyala") { _, _ ->
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Hata", text))
+        }.setNegativeButton("Kapat", null).show()
+    }
+
+    private fun language() {
+        AlertDialog.Builder(this).setItems(arrayOf("Türkçe", "English")) { _, i ->
+            prefs.edit().putString("lang", if (i == 1) "en" else "tr").apply()
+            recreate()
         }.show()
     }
 
@@ -691,6 +758,52 @@ class MainActivity : ComponentActivity() {
             val result = runCatching { parse(file.readText()) }.getOrNull()
             runOnUiThread { if (result == null) toast("Kayıtlı liste okunamadı") else if (file == current()) show(result) }
         }
+    }
+
+    private fun playRecording(file: File) {
+        play(Uri.fromFile(file))
+        val audio = File(file.parentFile, file.nameWithoutExtension + ".ses")
+        if (!audio.exists()) return
+        val factory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
+        player.setMediaSource(androidx.media3.exoplayer.source.MergingMediaSource(
+            factory.createMediaSource(MediaItem.fromUri(Uri.fromFile(file))),
+            factory.createMediaSource(MediaItem.fromUri(Uri.fromFile(audio)))))
+        player.prepare()
+        player.play()
+    }
+
+    private fun tvGuide() {
+        val now = System.currentTimeMillis()
+        val from = now - now % 1_800_000
+        val items = shown.filter { !epg[it.id].isNullOrEmpty() }.take(50)
+        if (items.isEmpty()) return toast("Bu kategoride rehber bilgisi yok")
+        val names = column()
+        val rows = column()
+        val format = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+        val dialog = android.app.Dialog(this, android.R.style.Theme_Material_NoActionBar)
+        for (c in items) {
+            names.addView(label(c.name, 13f, 2), LinearLayout.LayoutParams(dp(96), dp(72)))
+            val line = LinearLayout(this)
+            var at = from
+            for (p in epg[c.id].orEmpty().sortedBy { it.start }) {
+                if (p.end <= at || at >= from + 43_200_000) continue
+                if (p.start > at) line.addView(View(this), LinearLayout.LayoutParams(dp(((p.start - at) / 60_000 * 4).toInt()), dp(72)))
+                val begin = maxOf(p.start, at)
+                val cell = button("${format.format(p.start)}\n${p.title}") { dialog.dismiss(); openChannel(c) }
+                cell.maxLines = 3
+                line.addView(cell, LinearLayout.LayoutParams(dp(((p.end - begin) / 60_000 * 4).toInt()), dp(72)))
+                at = p.end
+            }
+            rows.addView(line)
+        }
+        val table = LinearLayout(this)
+        table.addView(names)
+        table.addView(android.widget.HorizontalScrollView(this).apply { addView(rows) })
+        val scroll = android.widget.ScrollView(this)
+        scroll.fitsSystemWindows = true
+        scroll.addView(table)
+        dialog.setContentView(scroll)
+        dialog.show()
     }
 
     private fun openLibrary() {
@@ -839,8 +952,8 @@ class MainActivity : ComponentActivity() {
     private fun ask(vararg hints: String, done: (List<String>) -> Unit) {
         val fields = hints.map { input(it) }
         AlertDialog.Builder(this).setView(column(*fields.toTypedArray()))
-            .setPositiveButton("Tamam") { _, _ -> done(fields.map { it.value() }) }
-            .setNegativeButton("Vazgeç", null).show()
+            .setPositiveButton(tr("Tamam")) { _, _ -> done(fields.map { it.value() }) }
+            .setNegativeButton(tr("Vazgeç"), null).show()
     }
 
     private fun fetch(u: String): String = decodeText(openUrl(u).inputStream.use { it.readBytes() })
@@ -855,10 +968,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun failed(message: String) {
-        AlertDialog.Builder(this).setTitle("Liste yüklenemedi").setMessage(message).setPositiveButton("Tamam", null).show()
+        loading.visibility = View.GONE
+        AlertDialog.Builder(this).setTitle(tr("Liste yüklenemedi")).setMessage(message).setPositiveButton(tr("Tamam"), null).show()
     }
 
-    private fun load(name: String, source: () -> String) {
+    private fun load(name: String, src: String = "", source: () -> String) {
+        loading.visibility = View.VISIBLE
         toast("Liste yükleniyor…")
         thread {
             try {
@@ -870,7 +985,7 @@ class MainActivity : ComponentActivity() {
                 val result = parse(text)
                 if (result.isNotEmpty()) {
                     File(listDir, "$name.m3u").writeText(text)
-                    prefs.edit().putString("current", "$name.m3u").apply()
+                    prefs.edit().putString("current", "$name.m3u").putString("src:$name.m3u", src).apply()
                 }
                 runOnUiThread { if (result.isEmpty()) failed("Gelen dosyada kanal bulunamadı. Bağlantı, kullanıcı adı ve şifreyi kontrol edin.") else show(result) }
             } catch (e: Throwable) {
@@ -888,6 +1003,7 @@ class MainActivity : ComponentActivity() {
         var logo = ""
         val options = HashMap<String, String>()
         for (line in text.lineSequence().map { it.trim() }) {
+            if (line.startsWith("#EXTGRP:")) group = line.substringAfter(':').trim()
             if (line.startsWith("#EXTVLCOPT:http-user-agent=")) options["User-Agent"] = line.substringAfter('=')
             if (line.startsWith("#EXTVLCOPT:http-referrer=")) options["Referer"] = line.substringAfter('=')
             if (line.startsWith("#EXTINF")) {
@@ -899,7 +1015,7 @@ class MainActivity : ComponentActivity() {
             } else if (line.isNotEmpty() && !line.startsWith("#") && (name.isNotEmpty() || "://" in line)) {
                 if (name.isEmpty()) name = line.substringBefore('?').substringAfterLast('/')
                 val webPage = listOf("youtube.com/", "youtu.be/", "twitch.tv/", "dailymotion.com/video").any { it in line }
-                if (!webPage) out.add(Channel(name, group, line, id, catchup, logo))
+                if (!webPage) out.add(Channel(name, if (group == "Diğer") guess(name) else group, line, id, catchup, logo))
                 if (options.isNotEmpty()) Jobs.headers[line] = options.toMap()
                 options.clear()
                 name = ""
@@ -909,38 +1025,147 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun show(list: List<Channel>) {
+        loading.visibility = View.GONE
         channels = list
         epg = mapOf()
         val header = current().takeIf { it.exists() }?.useLines { it.firstOrNull() } ?: ""
         Regex("(?:url-tvg|x-tvg-url)=\"([^\",]+)").find(header)?.let { guide(it.groupValues[1]) }
-        val names = listOf("Tümü", "Favoriler", "Son izlenenler") + list.map { it.group }.distinct()
-        groups.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+        groupSel = "Tümü"
         filter()
     }
 
     private fun saved(key: String) = prefs.getString(key, "")!!.split("\n").filter { it.isNotEmpty() }
 
     private fun filter() {
-        val g = groups.selectedItemPosition
-        val base = when (g) {
-            1 -> saved("fav").toSet().let { f -> channels.filter { it.url in f } }
-            2 -> saved("recent").mapNotNull { u -> channels.find { it.url == u } }
-            in 3..Int.MAX_VALUE -> channels.filter { it.group == groups.selectedItem }
-            else -> channels
+        val visible = channels.filter { (unlocked || !adult.containsMatchIn(it.group + " " + it.name)) && kind(it) == typeSel }
+        renderChips(listOf("Tümü", "Favoriler", "Son izlenenler") + visible.map { it.group }.distinct().sorted())
+        val base = when (groupSel) {
+            "Tümü" -> visible
+            "Favoriler" -> saved("fav").toSet().let { f -> visible.filter { it.url in f } }
+            "Son izlenenler" -> saved("recent").mapNotNull { u -> visible.find { it.url == u } }
+            else -> visible.filter { it.group == groupSel }
         }
-        shown = base.filter { unlocked || !adult.containsMatchIn(it.group + " " + it.name) }
-            .filter { types.selectedItemPosition <= 0 || kind(it) == types.selectedItemPosition }
-            .filter { it.name.contains(search.value(), ignoreCase = true) }
-        if (types.selectedItemPosition == 3) shown = shown.distinctBy { episode(it)?.groupValues?.get(1) ?: it.name }
+        shown = base.filter { it.name.contains(search.value(), ignoreCase = true) }
+        if (typeSel == 3) shown = shown.distinctBy { episode(it)?.groupValues?.get(1) ?: it.name }
+        grid.numColumns = if (typeSel == 1) 1 else 3
+        empty.visibility = if (channels.isEmpty()) View.VISIBLE else View.GONE
         adapter.clear()
-        adapter.addAll(shown.map { c -> (if (types.selectedItemPosition == 3) episode(c)?.groupValues?.get(1) else null) ?: now(c.id)?.let { "${c.name}\n▶ $it" } ?: c.name })
+        adapter.addAll(shown.map { c -> (if (typeSel == 3) episode(c)?.groupValues?.get(1) else null) ?: now(c.id)?.let { "${c.name}\n▶ $it" } ?: c.name })
+    }
+
+    private fun chip(label: String, selected: Boolean, action: () -> Unit) =
+        if (selected) primary(label, action) else button(label, action)
+
+    private fun renderChips(names: List<String>) {
+        chips.removeAllViews()
+        names.forEach { n -> chips.addView(chip(tr(n), n == groupSel) { groupSel = n; filter() }, LinearLayout.LayoutParams(-2, -2)) }
+        typeBar.removeAllViews()
+        listOf(tr("Canlı TV"), tr("Filmler"), tr("Diziler")).forEachIndexed { i, n ->
+            typeBar.addView(chip(n, typeSel == i + 1) { typeSel = i + 1; groupSel = "Tümü"; filter() }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+    }
+
+    private fun typeRow() = LinearLayout(this).also { typeBar = it }
+
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+
+    private fun icon(res: Int, action: () -> Unit) = android.widget.ImageButton(this).apply {
+        setImageResource(res)
+        setColorFilter(0xFFFFFFFF.toInt())
+        setBackgroundColor(0x66000000)
+        minimumHeight = dp(48)
+        setOnClickListener { action() }
+    }
+
+    private fun label(t: String, size: Float, lines: Int = 1) = TextView(this).apply {
+        text = t
+        textSize = size
+        maxLines = lines
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+
+    private fun card(position: Int): View {
+        val c = shown[position]
+        val poster = typeSel != 1
+        val image = android.widget.ImageView(this)
+        image.scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        val bitmap = logos.get(c.logo)
+        if (bitmap != null) image.setImageBitmap(bitmap) else {
+            image.setImageResource(R.drawable.i_tv)
+            image.alpha = 0.4f
+            if (c.logo.startsWith("http") && asked.add(c.logo)) loadLogo(c.logo)
+        }
+        val box = LinearLayout(this)
+        box.setBackgroundResource(R.drawable.card)
+        box.setPadding(dp(16), dp(12), dp(16), dp(12))
+        box.gravity = android.view.Gravity.CENTER_VERTICAL
+        if (poster) {
+            box.orientation = LinearLayout.VERTICAL
+            box.addView(image, LinearLayout.LayoutParams(-1, dp(150)))
+            box.addView(label(adapter.getItem(position) ?: c.name, 12f, 2))
+            return box
+        }
+        box.addView(image, LinearLayout.LayoutParams(dp(56), dp(56)))
+        val text = column(label(c.name, 16f))
+        text.setPadding(dp(12), 0, dp(8), 0)
+        val time = System.currentTimeMillis()
+        epg[c.id]?.firstOrNull { time >= it.start && time < it.end }?.let { p ->
+            text.addView(label(p.title, 13f))
+            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+            bar.progress = ((time - p.start) * 100 / (p.end - p.start)).toInt()
+            text.addView(bar, LinearLayout.LayoutParams(-1, dp(6)))
+        }
+        box.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+        val star = label(if (c.url in saved("fav")) "★" else "☆", 26f)
+        star.setPadding(dp(12), dp(8), dp(4), dp(8))
+        star.isFocusable = false
+        star.setOnClickListener { favorite(c.url) }
+        box.addView(star)
+        return box
+    }
+
+    private fun upNext(c: Channel) {
+        val at = shown.indexOfFirst { it.url == c.url }
+        next = if (at < 0) emptyList() else shown.drop(at + 1).take(20)
+        nextAdapter.clear()
+        nextAdapter.addAll(next.map { it.name })
+    }
+
+    private fun renderHome() {
+        val marks = saved("marks")
+        val names = marks.map { Uri.parse(it).host ?: it }
+        home.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, names.ifEmpty { listOf("Yer imi ekleyince burada görünür") })
+        home.setOnItemClickListener { _, _, i, _ -> marks.getOrNull(i)?.let { home.visibility = View.GONE; web.loadUrl(it) } }
+        home.numColumns = if (marks.isEmpty()) 1 else 3
+        home.visibility = if (web.url == null) View.VISIBLE else View.GONE
+    }
+
+    private fun channelMenu() {
+        AlertDialog.Builder(this).setItems(arrayOf(tr("Liste ekle"), tr("Listelerim"), tr("Program rehberi ekle"), tr("Zamanlanmış kayıtlar"), tr("TV rehberi"))) { _, i ->
+            when (i) {
+                0 -> addList()
+                1 -> lists()
+                3 -> planned()
+                4 -> tvGuide()
+                else -> ask("XMLTV rehber bağlantısı") { u -> guide(u[0]) }
+            }
+        }.show()
+    }
+
+    private fun guess(name: String): String {
+        val n = name.lowercase(java.util.Locale("tr"))
+        val groups = mapOf("Haber" to listOf("haber", "news", "cnn"), "Spor" to listOf("spor", "sport"),
+            "Çocuk" to listOf("çocuk", "kids", "cartoon", "minika"), "Müzik" to listOf("müzik", "music", "power", "kral"),
+            "Belgesel" to listOf("belgesel", "documentary", "discovery"), "Sinema" to listOf("sinema", "cinema", "movie"),
+            "Dini" to listOf("diyanet", "semerkand"))
+        return groups.entries.firstOrNull { e -> e.value.any { it in n } }?.key ?: "Diğer"
     }
 
     private fun label(address: String) = (Uri.parse(address).host ?: "Liste") + "-" + (address.hashCode() and 0xffff)
 
     private fun kind(c: Channel) = when {
         "/series/" in c.url -> 3
-        "/movie/" in c.url || c.url.endsWith(".mp4") || c.url.endsWith(".mkv") -> 2
+        "/movie/" in c.url || c.url.startsWith("stalker://vod/") || c.url.endsWith(".mp4") || c.url.endsWith(".mkv") -> 2
         else -> 1
     }
 
@@ -955,7 +1180,7 @@ class MainActivity : ComponentActivity() {
         if (items.isEmpty()) return toast("Bu kanal için program bilgisi yok")
         AlertDialog.Builder(this).setTitle(c.name)
             .setItems(items.map { "${format.format(it.start)} - ${format.format(it.end)}  ${it.title}" }.toTypedArray(), null)
-            .setPositiveButton("Kapat", null).show()
+            .setPositiveButton(tr("Kapat"), null).show()
     }
 
     private fun plan(c: Channel) {
@@ -966,22 +1191,23 @@ class MainActivity : ComponentActivity() {
             time.set(java.util.Calendar.MINUTE, m)
             time.set(java.util.Calendar.SECOND, 0)
             if (time.timeInMillis < System.currentTimeMillis()) time.add(java.util.Calendar.DATE, 1)
-            ask("Süre (dakika)") { x ->
-                val minutes = x[0].toIntOrNull() ?: 60
-                val intent = Intent(this, Jobs::class.java).setData(Uri.parse(c.url + "#" + time.timeInMillis))
-                    .putExtra("url", c.url).putExtra("minutes", minutes)
-                val flags = android.app.PendingIntent.FLAG_IMMUTABLE
-                val pending = if (Build.VERSION.SDK_INT >= 26) android.app.PendingIntent.getForegroundService(this, 0, intent, flags)
-                    else android.app.PendingIntent.getService(this, 0, intent, flags)
+            ask(tr("Süre (dakika)")) { x ->
                 if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
-                val alarms = getSystemService(android.app.AlarmManager::class.java)
-                if (Build.VERSION.SDK_INT >= 31 && !alarms.canScheduleExactAlarms()) toast("Ayarlardan alarm izni verin")
-                else {
-                    alarms.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, time.timeInMillis, pending)
-                    toast("Kayıt zamanlandı")
-                }
+                val ok = Plans.add(this, c.name, c.url, time.timeInMillis, x[0].toIntOrNull() ?: 60)
+                toast(if (ok) tr("Kayıt zamanlandı") else "Ayarlardan alarm izni verin")
             }
         }, time.get(java.util.Calendar.HOUR_OF_DAY), time.get(java.util.Calendar.MINUTE), true).show()
+    }
+
+    private fun planned() {
+        val list = Plans.all(this)
+        if (list.isEmpty()) return toast("Zamanlanmış kayıt yok")
+        val format = java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault())
+        val names = list.map { "${format.format(it.getLong("time"))}  ${it.getString("name")} (${it.getInt("minutes")} dk)" }
+        AlertDialog.Builder(this).setTitle("İptal etmek için dokunun").setItems(names.toTypedArray()) { _, i ->
+            Plans.cancel(this, list[i])
+            toast("İptal edildi")
+        }.show()
     }
 
     private fun presets() {
@@ -990,22 +1216,43 @@ class MainActivity : ComponentActivity() {
             "Radyo Türkiye" to "https://de1.api.radio-browser.info/m3u/stations/bycountrycodeexact/TR?hidebroken=true&order=clickcount&reverse=true&limit=200"
         )
         AlertDialog.Builder(this).setItems(items.map { it.first }.toTypedArray()) { _, i ->
-            load(items[i].first) { fetch(items[i].second) }
+            load(items[i].first, items[i].second) { fetch(items[i].second) }
         }.show()
     }
 
     private fun lists() {
         val files = listDir.listFiles()?.toList().orEmpty()
         if (files.isEmpty()) return toast("Kayıtlı liste yok")
-        val names = files.map { it.nameWithoutExtension } + "Seçili listeyi sil"
+        val names = files.map { it.nameWithoutExtension } + listOf("✎ Seçili listeyi adlandır", "⟳ Seçili listeyi güncelle", "✕ Seçili listeyi sil")
         AlertDialog.Builder(this).setItems(names.toTypedArray()) { _, i ->
-            if (i < files.size) prefs.edit().putString("current", files[i].name).apply()
-            else {
-                current().delete()
-                listDir.listFiles()?.firstOrNull()?.let { prefs.edit().putString("current", it.name).apply() }
+            val file = current()
+            when (i - files.size) {
+                0 -> ask("Yeni ad") { x ->
+                    val target = File(listDir, x[0].replace("/", "-") + ".m3u")
+                    if (x[0].isEmpty() || target.exists() || !file.renameTo(target)) toast("Bu ad kullanılamıyor")
+                    else prefs.edit().putString("current", target.name)
+                        .putString("src:" + target.name, prefs.getString("src:" + file.name, "")).remove("src:" + file.name).apply()
+                }
+                1 -> refresh(true)
+                2 -> {
+                    file.delete()
+                    listDir.listFiles()?.firstOrNull()?.let { prefs.edit().putString("current", it.name).apply() }
+                    reload()
+                }
+                else -> { prefs.edit().putString("current", files[i].name).apply(); reload(); refresh(false) }
             }
-            reload()
+            Unit
         }.show()
+    }
+
+    private fun refresh(force: Boolean) {
+        val file = current()
+        val source = prefs.getString("src:" + file.name, "") ?: ""
+        if (source.isEmpty()) {
+            if (force) toast("Bu liste güncellenemiyor. Bağlantıyla yeniden ekleyin.")
+        } else if (force || System.currentTimeMillis() - file.lastModified() > 86_400_000L) {
+            load(file.nameWithoutExtension, source) { fetch(source) }
+        }
     }
 
     private fun lock() {
@@ -1026,7 +1273,7 @@ class MainActivity : ComponentActivity() {
             val o = android.graphics.BitmapFactory.Options()
             o.inJustDecodeBounds = true
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-            o.inSampleSize = maxOf(1, maxOf(o.outWidth, o.outHeight) / 96)
+            o.inSampleSize = maxOf(1, maxOf(o.outWidth, o.outHeight) / 240)
             o.inJustDecodeBounds = false
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)?.let {
                 logos.put(url, it)
@@ -1039,7 +1286,7 @@ class MainActivity : ComponentActivity() {
         val fav = saved("fav")
         val added = url !in fav
         prefs.edit().putString("fav", (if (added) fav + url else fav - url).joinToString("\n")).apply()
-        toast(if (added) "Favorilere eklendi" else "Favorilerden çıkarıldı")
+        toast(if (added) tr("Favorilere eklendi") else tr("Favorilerden çıkarıldı"))
         filter()
     }
 
@@ -1062,21 +1309,41 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun active() {
-        val list = Jobs.tasks.values.toList()
-        if (list.isEmpty()) return toast("Süren indirme yok")
-        AlertDialog.Builder(this).setItems(list.map { (if (it.paused) "⏸ " else "▶ ") + it.name }.toTypedArray()) { _, i ->
-            AlertDialog.Builder(this).setItems(arrayOf("Duraklat / Devam", "Durdur")) { _, n ->
-                startService(Intent(this, Jobs::class.java).setAction(if (n == 0) "pause" else "stop").putExtra("id", list[i].id))
+        val running = Jobs.tasks.values.toList()
+        val rows = running.map { (if (it.paused) "⏸ " else "▶ ") + it.name }.toMutableList()
+        rows.addAll(Jobs.results)
+        val manager = getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager
+        manager.query(android.app.DownloadManager.Query())?.use {
+            while (it.moveToNext()) {
+                val title = it.getString(it.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_TITLE))
+                val state = when (it.getInt(it.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS))) {
+                    android.app.DownloadManager.STATUS_SUCCESSFUL -> tr("Tamamlandı")
+                    android.app.DownloadManager.STATUS_FAILED -> "Başarısız"
+                    android.app.DownloadManager.STATUS_PAUSED -> "Bekliyor"
+                    else -> "İniyor"
+                }
+                rows.add("$title: $state (tarayıcı)")
+            }
+        }
+        if (rows.isEmpty()) return toast(tr("İndirme yok"))
+        AlertDialog.Builder(this).setTitle(tr("İndirmeler")).setItems(rows.toTypedArray()) { _, i ->
+            if (i < running.size) AlertDialog.Builder(this).setItems(arrayOf(tr("Duraklat / Devam"), tr("Durdur"))) { _, n ->
+                startService(Intent(this, Jobs::class.java).setAction(if (n == 0) "pause" else "stop").putExtra("id", running[i].id))
             }.show()
         }.show()
     }
 
     private fun job(u: String) {
-        if (!u.startsWith("http") || u.substringBefore('?').endsWith(".mpd")) return toast("Bu bağlantı indirilemez")
+        if (!u.startsWith("http")) return toast(tr("Bu bağlantı indirilemez"))
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         val intent = Intent(this, Jobs::class.java).putExtra("url", u)
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
-        toast("Başladı. İndirme düğmesinden yönetebilirsiniz.")
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+            toast(tr("Başladı. İndirme düğmesinden yönetebilirsiniz."))
+        } catch (e: Exception) {
+            saveError(this, android.util.Log.getStackTraceString(e))
+            toast("Başlatılamadı. Ayarlar > Son hata bölümüne bakın.")
+        }
     }
 
     private fun guide(url: String) {
@@ -1091,14 +1358,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun recordings() {
-        val files = getExternalFilesDir(null)?.listFiles()?.filter { it.isFile } ?: emptyList()
-        if (files.isEmpty()) return toast("Henüz kayıt yok")
+        val files = getExternalFilesDir(null)?.listFiles()?.filter { it.isFile && it.extension != "ses" } ?: emptyList()
+        if (files.isEmpty()) return toast(tr("Henüz kayıt yok"))
         AlertDialog.Builder(this).setItems(files.map { "${it.name}  (${it.length() / 1_048_576} MB)" }.toTypedArray()) { _, i ->
-            AlertDialog.Builder(this).setItems(arrayOf("Oynat", "İndirilenler klasörüne kopyala", "Sil")) { _, n ->
+            AlertDialog.Builder(this).setItems(arrayOf(tr("Oynat"), tr("İndirilenler klasörüne kopyala"), tr("Sil"))) { _, n ->
                 when (n) {
-                    0 -> play(Uri.fromFile(files[i]))
+                    0 -> playRecording(files[i])
                     1 -> export(files[i])
-                    else -> { files[i].delete(); toast("Silindi") }
+                    else -> { files[i].delete(); File(files[i].parentFile, files[i].nameWithoutExtension + ".ses").delete(); toast("Silindi") }
                 }
                 Unit
             }.show()
