@@ -3,6 +3,22 @@ package com.nismedya.app
 @Volatile var english = false
 
 private val words = mapOf(
+    "Oynatma" to "Playback",
+    "Güvenlik" to "Security",
+    "Yedekleme" to "Backup",
+    "Görünüm" to "Appearance",
+    "Destek" to "Support",
+    "Son hata" to "Last error",
+    "Son kanal" to "Last channel",
+    "Devam" to "Resume",
+    "Duraklat" to "Pause",
+    "Geri" to "Back",
+    "Yenile" to "Reload",
+    "Bağlantı aç" to "Open link",
+    "Dosya aç" to "Open file",
+    "İndir / Kaydet" to "Download / Record",
+    "Kayıtlar" to "Recordings",
+    "Araçlar" to "Tools",
     "Oynat" to "Play",
     "Oynatıcı" to "Player",
     "Kanallar" to "Channels",

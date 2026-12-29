@@ -14,6 +14,8 @@ class Jobs : Service() {
     class Task(val id: Int, val url: String) {
         val name = url.substringBefore('?').substringAfterLast('/')
         @Volatile var paused = false
+        @Volatile var bytes = 0L
+        @Volatile var percent = -1
         @Volatile var stopped = false
     }
 
@@ -21,6 +23,8 @@ class Jobs : Service() {
         val tasks = java.util.concurrent.ConcurrentHashMap<Int, Task>()
         private var lastId = 1
         val results = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val names = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val quality = java.util.concurrent.ConcurrentHashMap<String, Long>()
         val cookies = java.util.concurrent.ConcurrentHashMap<String, String>()
         val headers = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
     }
@@ -71,7 +75,17 @@ class Jobs : Service() {
     private fun open(u: String, from: Long = 0, h: Map<String, String> = emptyMap()): HttpURLConnection =
         openUrl(u, if (from > 0) h + ("Range" to "bytes=$from-") else h)
 
-    private fun hold(t: Task) { while (t.paused && !t.stopped) Thread.sleep(500) }
+    private fun waitingWifi() = getSharedPreferences("prizma", MODE_PRIVATE).getBoolean("wifi", false) && isMetered(this)
+
+    private fun hold(t: Task) {
+        while ((t.paused || waitingWifi()) && !t.stopped) Thread.sleep(1000)
+        if (getExternalFilesDir(null)!!.usableSpace < 100_000_000L) throw Exception("Depolama alanı doldu")
+    }
+
+    private fun fileName(t: Task): String {
+        val name = (names[t.url] ?: "kayit").replace(Regex("[\\\\/:*?\"<>|#%]+"), " ").trim().take(60).ifEmpty { "kayit" }
+        return name + "_" + java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.US).format(java.util.Date())
+    }
 
     private fun work(t: Task) {
         var message = tr("Tamamlandı")
@@ -107,30 +121,33 @@ class Jobs : Service() {
     }
 
     private fun publish(file: File) {
-        if (Build.VERSION.SDK_INT < 29 || file.length() == 0L) return
-        val values = android.content.ContentValues()
-        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-        values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Prizma")
-        val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
-        contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+        val chosen = getSharedPreferences("prizma", MODE_PRIVATE).getString("folder", "") != ""
+        if (!saveCopy(this, file) && chosen) results.add(0, "${file.name}: seçilen klasöre kopyalanamadı")
     }
 
-    private fun target(ext: String) = File(getExternalFilesDir(null), "prizma-${System.nanoTime()}.$ext")
+    private fun target(t: Task, ext: String) = File(getExternalFilesDir(null), "${fileName(t)}.$ext")
 
     private fun direct(t: Task) {
         val url = t.url
-        val file = target(url.substringBefore('?').substringAfterLast('/').substringAfterLast('.', "ts").take(4))
+        val file = target(t, url.substringBefore('?').substringAfterLast('/').substringAfterLast('.', "ts").take(4))
         while (!t.stopped) {
             hold(t)
             val c = open(url, file.length(), headersFor(t, url))
             val append = c.responseCode == 206
+            val length = c.contentLengthLong
+            t.bytes = if (append) file.length() else 0L
+            val total = if (length > 0) t.bytes + length else 0L
             var ended = false
             c.inputStream.use { input -> FileOutputStream(file, append).use { out ->
                 val buffer = ByteArray(65536)
+                var checked = 0
                 while (!t.stopped && !t.paused) {
+                    if (++checked % 200 == 0 && (waitingWifi() || file.parentFile!!.usableSpace < 100_000_000L)) break
                     val n = input.read(buffer)
                     if (n < 0) { ended = true; break }
                     out.write(buffer, 0, n)
+                    t.bytes += n
+                    if (total > 0) t.percent = (t.bytes * 100 / total).toInt()
                 }
             } }
             if (ended) break
@@ -152,17 +169,18 @@ class Jobs : Service() {
 
     private fun dash(t: Task) {
         val xml = open(t.url, h = headersFor(t, t.url)).inputStream.bufferedReader().use { it.readText() }
-        val base = "prizma-${System.nanoTime()}"
+        val base = fileName(t)
         for (track in parseDash(xml, t.url)) {
             val file = File(getExternalFilesDir(null), "$base.${if (track.audio) "ses" else "mp4"}")
-            for (u in track.urls) {
+            for ((index, u) in track.urls.withIndex()) {
                 hold(t)
                 if (t.stopped) break
                 // tek dosyalık izler parça parça diske yazılır
-                open(u, h = headersFor(t, u)).inputStream.use { input -> FileOutputStream(file, true).use { input.copyTo(it) } }
+                open(u, h = headersFor(t, u)).inputStream.use { input -> FileOutputStream(file, true).use { t.bytes += input.copyTo(it) } }
+                if (!track.audio) t.percent = (index + 1) * 100 / track.urls.size
             }
-            publish(file)
         }
+        finish(base, true)
     }
 
     private fun hls(t: Task) {
@@ -171,8 +189,9 @@ class Jobs : Service() {
         val text = open(url, h = headersFor(t, url)).inputStream.bufferedReader().use { it.readText() }
         if ("#EXT-X-STREAM-INF" in text) {
             val lines = text.lines().map { it.trim() }
+            val wanted = quality[t.url]
             val best = lines.indices.filter { lines[it].startsWith("#EXT-X-STREAM-INF") }.maxByOrNull {
-                Regex("[:,]BANDWIDTH=(\\d+)").find(lines[it])?.groupValues?.get(1)?.toLong() ?: 0L
+                Regex("[:,]BANDWIDTH=(\\d+)").find(lines[it])?.groupValues?.get(1)?.toLong().let { b -> if (wanted != null) -Math.abs((b ?: 0L) - wanted) else b ?: 0L }
             }!!
             val group = Regex("AUDIO=\"([^\"]+)\"").find(lines[best])?.groupValues?.get(1)
             if (group != null) {
@@ -182,14 +201,34 @@ class Jobs : Service() {
             }
             url = URL(URL(url), lines[best + 1]).toString()
         }
-        val base = "prizma-${System.nanoTime()}"
+        val base = fileName(t)
         var audioError: Exception? = null
         val side = audio?.let { a -> thread {
             try { segments(t, a, base, "ses") } catch (e: Exception) { audioError = e }
         } }
         segments(t, url, base, null)
         side?.join()
+        finish(base, side != null)
         audioError?.let { throw Exception("Görüntü kaydedildi, ses kaydedilemedi") }
+    }
+
+    private fun finish(base: String, separate: Boolean) {
+        val files = getExternalFilesDir(null)!!.listFiles().orEmpty().filter { it.nameWithoutExtension == base }
+        val video = files.firstOrNull { it.extension != "ses" } ?: return
+        val audio = files.firstOrNull { it.extension == "ses" }
+        if (separate && audio != null) {
+            val temp = File(video.parentFile, "$base.tmp")
+            if (mux(video, audio, temp)) {
+                val merged = File(video.parentFile, "$base.mp4")
+                video.delete()
+                audio.delete()
+                temp.renameTo(merged)
+                publish(merged)
+                return
+            }
+            publish(audio)
+        }
+        publish(video)
     }
 
     private fun segments(t: Task, url: String, base: String, suffix: String?) {
@@ -210,7 +249,13 @@ class Jobs : Service() {
             for (line in lines.filter { it.isNotEmpty() && !it.startsWith("#") }) {
                 if (seq >= next && !t.stopped) {
                     hold(t)
-                    out.appendBytes(fetch(URL(URL(url), line).toString(), headersFor(t, url)))
+                    val data = fetch(URL(URL(url), line).toString(), headersFor(t, url))
+                    out.appendBytes(data)
+                    t.bytes += data.size
+                    if (suffix == null && "#EXT-X-ENDLIST" in text) {
+                        val count = lines.count { it.isNotEmpty() && !it.startsWith("#") }
+                        t.percent = ((seq - (lines.firstOrNull { it.startsWith("#EXT-X-MEDIA-SEQUENCE:") }?.substringAfter(':')?.toLong() ?: 0L) + 1) * 100 / count).toInt()
+                    }
                     next = seq + 1
                 }
                 seq++
@@ -218,6 +263,5 @@ class Jobs : Service() {
             if ("#EXT-X-ENDLIST" in text) break
             Thread.sleep(3000)
         }
-        file?.let { publish(it) }
     }
 }
