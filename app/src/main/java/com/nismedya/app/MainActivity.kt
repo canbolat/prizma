@@ -43,6 +43,9 @@ class MainActivity : ComponentActivity() {
     private var next = listOf<Channel>()
     private var playing = ""
     private var retries = 0
+    private lateinit var stageBox: FrameLayout
+    private lateinit var miniBox: FrameLayout
+    private var fromChannels = false
     private val pickFolder = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) runCatching {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -118,6 +121,7 @@ class MainActivity : ComponentActivity() {
             override fun onAudioSessionIdChanged(id: Int) = effects()
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 welcome.visibility = if (item == null) View.VISIBLE else View.GONE
+                if (currentTab == 1) placeVideo(1)
             }
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) retries = 0 }
             override fun onPlayerError(error: PlaybackException) = recover(error)
@@ -200,7 +204,7 @@ class MainActivity : ComponentActivity() {
                 addView(info)
                 addView(playerTop, LinearLayout.LayoutParams(-1, 0, 2f))
             },
-            column(row(search, button("⋮") { channelMenu() }).also { (search.layoutParams as LinearLayout.LayoutParams).weight = 5f },
+            column(miniPlayer(), row(search, button("⋮") { channelMenu() }).also { (search.layoutParams as LinearLayout.LayoutParams).weight = 5f },
                 typeRow(), android.widget.HorizontalScrollView(this).apply {
                     isHorizontalScrollBarEnabled = false
                     chips = LinearLayout(context)
@@ -337,7 +341,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun column(vararg items: View, fill: View? = null) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        items.forEach { addView(it, LinearLayout.LayoutParams(-1, -2)) }
+        items.forEach { addView(it, it.layoutParams as? LinearLayout.LayoutParams ?: LinearLayout.LayoutParams(-1, -2)) }
         if (fill != null) addView(fill, LinearLayout.LayoutParams(-1, 0, 1f))
     }
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
@@ -363,7 +367,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showTab(n: Int) = panels.forEachIndexed { i, p ->
+    private fun showTab(n: Int) {
+        placeVideo(n)
+        if (n >= 2 && !background) player.pause()
+        showPanels(n)
+    }
+
+    // Tek oynatıcı görünümü, açık sekmeye taşınır
+    private fun placeVideo(n: Int) {
+        val mini = n == 1 && player.currentMediaItem != null
+        val target = if (mini) miniBox else stageBox
+        if (view.parent !== target) {
+            (view.parent as? android.view.ViewGroup)?.removeView(view)
+            target.addView(view, 0, FrameLayout.LayoutParams(-1, -1))
+        }
+        miniBox.visibility = if (mini) View.VISIBLE else View.GONE
+    }
+
+    private fun miniPlayer(): View {
+        miniBox = FrameLayout(this)
+        miniBox.visibility = View.GONE
+        val close = button("✕") {
+            player.stop()
+            player.clearMediaItems()
+            placeVideo(1)
+        }
+        miniBox.addView(close, FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.TOP or android.view.Gravity.END))
+        miniBox.layoutParams = LinearLayout.LayoutParams(-1, dp(210))
+        return miniBox
+    }
+
+    private fun showPanels(n: Int) = panels.forEachIndexed { i, p ->
         p.visibility = if (i == n) View.VISIBLE else View.GONE
         val item = (bars.last() as LinearLayout).getChildAt(i) as Button
         val value = android.util.TypedValue()
@@ -415,6 +449,12 @@ class MainActivity : ComponentActivity() {
                 toast(if (on) "Yalnızca Wi‑Fi açık" else "Yalnızca Wi‑Fi kapalı")
             },
             "Kayıt klasörü" to { folderMenu() },
+            "Küçük pencere (aç / kapat)" to {
+                val on = !prefs.getBoolean("pip", false)
+                prefs.edit().putBoolean("pip", on).apply()
+                toast(if (on) "Küçük pencere açık" else "Küçük pencere kapalı")
+            },
+            "Pil tasarrufundan muaf tut" to { batteryExemption() },
             tr("Güvenlik") to null,
             tr("Ebeveyn kilidi (aç / kapat)") to { lock() },
             tr("PIN değiştir") to { changePin() },
@@ -471,7 +511,7 @@ class MainActivity : ComponentActivity() {
         prefs.edit().putInt("count:" + c.url, prefs.getInt("count:" + c.url, 0) + 1).apply()
         playing = c.url
         prefs.edit().putString("last", c.url).apply()
-        tab(0)
+        if (currentTab == 1) window.decorView.post { placeVideo(currentTab) } else tab(0)
         if (!c.url.startsWith("stalker://")) {
             address.setText(c.url)
             play(Uri.parse(c.url))
@@ -486,6 +526,16 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 runOnUiThread { toast("Kanal bağlantısı alınamadı") }
             }
+        }
+    }
+
+    private fun batteryExemption() {
+        val power = getSystemService(android.os.PowerManager::class.java)
+        if (power.isIgnoringBatteryOptimizations(packageName)) return toast("Zaten muaf")
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
     }
 
@@ -743,6 +793,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stage() = FrameLayout(this).apply {
+        stageBox = this
         addView(view, FrameLayout.LayoutParams(-1, -1))
         shield = FrameLayout(context)
         shield.isClickable = true
@@ -914,6 +965,17 @@ class MainActivity : ComponentActivity() {
         val pending = android.app.PendingIntent.getBroadcast(this, 0, intent, android.app.PendingIntent.FLAG_IMMUTABLE)
         getSystemService(android.app.AlarmManager::class.java).setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pending)
         toast("Hatırlatma kuruldu")
+    }
+
+    private fun notifyScan(name: String, ok: Boolean) {
+        if (ok) return
+        if (Build.VERSION.SDK_INT >= 26) getSystemService(android.app.NotificationManager::class.java)
+            .createNotificationChannel(android.app.NotificationChannel("scan", "Liste kontrolü", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+        val b = if (Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(this, "scan") else android.app.Notification.Builder(this)
+        val open = android.app.PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), android.app.PendingIntent.FLAG_IMMUTABLE)
+        getSystemService(android.app.NotificationManager::class.java).notify(name.hashCode(),
+            b.setSmallIcon(android.R.drawable.stat_notify_error).setContentTitle("Prizma")
+                .setContentText("$name listesi güncellenemedi, kontrol edin").setContentIntent(open).setAutoCancel(true).build())
     }
 
     private fun openLibrary() {
@@ -1320,7 +1382,75 @@ class MainActivity : ComponentActivity() {
         header?.text = (if (back) "‹  " else "") + tr(names.getOrElse(currentTab) { "Oynatıcı" })
     }
 
+    private fun checkList() {
+        val pick = registerForActivityResult(OpenDocument()) { uri -> if (uri != null) scanList(uri) }
+        val files = listDir.listFiles()?.toList().orEmpty()
+        val items = mutableListOf("Dosyadan bağlantı tara (.txt)", "Yapıştırarak tara")
+        if (files.isNotEmpty()) items.add("Kayıtlı listelerimi kontrol et")
+        AlertDialog.Builder(this).setTitle(tr("IPTV Check")).setItems(items.toTypedArray()) { _, i ->
+            when (i) {
+                0 -> pick.launch(arrayOf("*/*"))
+                1 -> ask("Bağlantıları yapıştırın (her satıra bir tane)") { x -> scanText(x[0]) }
+                else -> checkAllLists(files)
+            }
+        }.show()
+    }
+
+    private fun scanList(uri: Uri) = thread {
+        val text = runCatching { decodeText(contentResolver.openInputStream(uri)!!.use { it.readBytes() }) }.getOrNull()
+        runOnUiThread { if (text == null) toast("Dosya okunamadı") else scanText(text) }
+    }
+
+    private fun scanText(text: String) {
+        val links = Regex("https?://\\S+").findAll(text).map { it.value.trim().trimEnd(',', ';') }.distinct().toList()
+        if (links.isEmpty()) return toast("Metinde bağlantı bulunamadı")
+        val progress = AlertDialog.Builder(this).setTitle("Taranıyor (0/${links.size})").setCancelable(false).create()
+        progress.show()
+        var stop = false
+        progress.setOnDismissListener { stop = true }
+        thread {
+            val working = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+            val done = java.util.concurrent.atomic.AtomicInteger(0)
+            val futures = links.map { link ->
+                pool.submit {
+                    if (!stop && runCatching {
+                        val c = openUrl(link)
+                        val ok = c.responseCode < 400
+                        c.disconnect()
+                        ok
+                    }.getOrDefault(false)) working.add(link)
+                    val n = done.incrementAndGet()
+                    runOnUiThread { if (!stop) progress.setTitle("Taranıyor ($n/${links.size})") }
+                }
+            }
+            futures.forEach { it.get() }
+            pool.shutdown()
+            runOnUiThread {
+                progress.dismiss()
+                if (working.isEmpty()) return@runOnUiThread toast("Çalışan bağlantı bulunamadı")
+                val checked = BooleanArray(working.size) { true }
+                AlertDialog.Builder(this).setTitle("Çalışan bağlantılar (${working.size})")
+                    .setMultiChoiceItems(working.map { it.substringAfter("://").take(60) }.toTypedArray(), checked) { _, i, v -> checked[i] = v }
+                    .setPositiveButton("Listeye ekle") { _, _ ->
+                        val chosen = working.filterIndexed { i, _ -> checked[i] }
+                        if (chosen.isEmpty()) return@setPositiveButton
+                        val name = "Kontrol-${System.currentTimeMillis() / 1000}"
+                        val m3u = buildString {
+                            append("#EXTM3U\n")
+                            chosen.forEach { append("#EXTINF:-1,").append(it.substringAfter("://").take(40)).append("\n").append(it).append("\n") }
+                        }
+                        File(listDir, "$name.m3u").writeText(m3u)
+                        prefs.edit().putString("current", "$name.m3u").apply()
+                        reload()
+                        toast("${chosen.size} bağlantı eklendi")
+                    }.setNegativeButton(tr("Vazgeç"), null).show()
+            }
+        }
+    }
+
     private fun channelMenu() = sheet(
+        Triple("IPTV Check", R.drawable.i_down) { checkList() },
         Triple("Liste ekle", R.drawable.i_file) { addList() },
         Triple("Listelerim", R.drawable.i_lib) { lists() },
         Triple("Program rehberi ekle", R.drawable.i_down) { ask("XMLTV rehber bağlantısı") { u -> guide(u[0]) } },
@@ -1414,10 +1544,73 @@ class MainActivity : ComponentActivity() {
                     listDir.listFiles()?.firstOrNull()?.let { prefs.edit().putString("current", it.name).apply() }
                     reload()
                 }
-                else -> { prefs.edit().putString("current", files[i].name).apply(); reload(); refresh(false) }
+                3 -> { prefs.edit().putString("current", files[i].name).apply(); reload(); refresh(false) }
+                else -> {}
             }
             Unit
         }.show()
+    }
+
+    private fun checkAllLists(files: List<File>) {
+        val progress = AlertDialog.Builder(this).setTitle(tr("Kontrol ediliyor…")).setCancelable(false).create()
+        progress.show()
+        thread {
+            val results = files.map { file ->
+                val source = prefs.getString("src:" + file.name, "") ?: ""
+                val channels = runCatching { parse(decodeText(file.readBytes())) }.getOrDefault(emptyList())
+                val start = System.currentTimeMillis()
+                val alive = if (source.isEmpty()) channels.isNotEmpty() else runCatching {
+                    val c = openUrl(source)
+                    val ok = c.responseCode < 400
+                    c.disconnect()
+                    ok && channels.isNotEmpty()
+                }.getOrDefault(false)
+                val ms = System.currentTimeMillis() - start
+                val sample = channels.filter { !it.url.startsWith("stalker://") }.shuffled().take(8)
+                val dead = sample.count { ch ->
+                    !runCatching {
+                        val c = openUrl(ch.url, Jobs.headers[ch.url].orEmpty())
+                        val ok = c.responseCode < 400
+                        c.disconnect()
+                        ok
+                    }.getOrDefault(false)
+                }
+                Scans.add(this, file.name, alive, channels.size, dead, ms)
+                Triple(file, alive, Triple(channels.size, dead, sample.size)) to ms
+            }
+            runOnUiThread {
+                progress.dismiss()
+                val names = results.map { (t, ms) ->
+                    val (file, alive, counts) = t
+                    val (total, dead, sampled) = counts
+                    val trend = Scans.trend(this, file.name)
+                    (if (alive) "✓" else "✕") + " ${file.nameWithoutExtension}  •  $total kanal" +
+                        (if (sampled > 0) "  •  örneklemede $dead/$sampled ölü" else "") + "  •  ${ms} ms" +
+                        (if (trend.isNotEmpty()) "\n$trend" else "")
+                }
+                AlertDialog.Builder(this).setTitle("Sonuç: ${results.count { it.first.second }} / ${results.size} aktif")
+                    .setItems(names.toTypedArray()) { _, i -> prefs.edit().putString("current", results[i].first.first.name).apply(); reload() }
+                    .setNeutralButton("Dışa aktar") { _, _ -> exportScan(results.map { it.first }) }
+                    .setPositiveButton(tr("Kapat"), null).show()
+            }
+        }
+    }
+
+    private fun exportScan(rows: List<Triple<File, Boolean, Triple<Int, Int, Int>>>) {
+        val format = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+        val text = buildString {
+            append("Prizma IPTV Check — ${format.format(java.util.Date())}\n\n")
+            rows.forEach { (file, alive, counts) ->
+                val (total, dead, sampled) = counts
+                append((if (alive) "AKTİF" else "PASİF") + "  ${file.nameWithoutExtension}  —  $total kanal")
+                if (sampled > 0) append(", örneklemede $dead/$sampled ölü")
+                append("\n")
+            }
+        }
+        val file = File(cacheDir, "iptv-check.txt").apply { writeText(text) }
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", file)
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Paylaş"))
     }
 
     private fun refresh(force: Boolean) {
@@ -1426,6 +1619,12 @@ class MainActivity : ComponentActivity() {
         if (source.isEmpty()) {
             if (force) toast("Bu liste güncellenemiyor. Bağlantıyla yeniden ekleyin.")
         } else if (force || System.currentTimeMillis() - file.lastModified() > 86_400_000L) {
+            val before = file.nameWithoutExtension
+            thread {
+                val ok = runCatching { fetch(source) }.map { it.isNotEmpty() }.getOrDefault(false)
+                if (!ok && Build.VERSION.SDK_INT >= 33) {} // izin ayrı akışta istenir
+                if (!ok) notifyScan(before, false)
+            }
             load(file.nameWithoutExtension, source) { fetch(source) }
         }
     }
@@ -1622,6 +1821,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun fullscreen(on: Boolean) {
+        if (on && currentTab == 1) {
+            fromChannels = true
+            currentTab = 0
+            showTab(0)
+        } else if (!on && fromChannels) {
+            fromChannels = false
+            currentTab = 1
+            showTab(1)
+        }
         full = on
         bars.forEach { it.visibility = if (on) View.GONE else View.VISIBLE }
         requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -1631,7 +1839,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!background && Build.VERSION.SDK_INT >= 26 && player.isPlaying && panels[0].visibility == View.VISIBLE) enterPictureInPictureMode()
+        if (!background && prefs.getBoolean("pip", false) && Build.VERSION.SDK_INT >= 26 && player.isPlaying && panels[0].visibility == View.VISIBLE) enterPictureInPictureMode()
     }
 
     override fun onPictureInPictureModeChanged(isInPip: Boolean, config: Configuration) {

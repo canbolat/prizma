@@ -3,6 +3,7 @@ package com.nismedya.app
 @Volatile var english = false
 
 private val words = mapOf(
+    "IPTV Check" to "IPTV Check",
     "Oynatma" to "Playback",
     "Güvenlik" to "Security",
     "Yedekleme" to "Backup",

@@ -11,6 +11,9 @@ import java.net.URL
 import kotlin.concurrent.thread
 
 class Jobs : Service() {
+    private var wake: android.os.PowerManager.WakeLock? = null
+    private var wifi: android.net.wifi.WifiManager.WifiLock? = null
+
     class Task(val id: Int, val url: String) {
         val name = url.substringBefore('?').substringAfterLast('/')
         @Volatile var paused = false
@@ -42,6 +45,10 @@ class Jobs : Service() {
                 val minutes = i?.getIntExtra("minutes", 0) ?: 0
                 if (minutes > 0) android.os.Handler(mainLooper).postDelayed({ t.stopped = true }, minutes * 60_000L)
                 try {
+                    val power = getSystemService(POWER_SERVICE) as android.os.PowerManager
+                    wake = power.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Prizma:job").apply { acquire(6 * 60 * 60 * 1000L) }
+                    val wm = applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager
+                    wifi = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Prizma:job").apply { acquire() }
                     startForeground(1, build(null))
                     notice(t)
                     thread { work(t) }
@@ -101,7 +108,12 @@ class Jobs : Service() {
             results.add(0, "${t.name}: $message")
             getExternalFilesDir(null)?.listFiles()?.filter { it.isFile && it.length() == 0L && tasks.isEmpty() }?.forEach { it.delete() }
             getSystemService(NotificationManager::class.java).cancel(t.id)
-            if (tasks.isEmpty()) { stopForeground(true); stopSelf() }
+            if (tasks.isEmpty()) {
+                stopForeground(true)
+                stopSelf()
+                wake?.let { if (it.isHeld) it.release() }
+                wifi?.let { if (it.isHeld) it.release() }
+            }
         }
     }
 

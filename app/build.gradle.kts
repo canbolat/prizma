@@ -9,8 +9,8 @@ android {
         applicationId = "com.nismedya.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 34
-        versionName = "3.4"
+        versionCode = 40
+        versionName = "4.0"
     }
     signingConfigs {
         getByName("debug") {
@@ -35,5 +35,6 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.core:core:1.13.1")
     implementation("androidx.media3:media3-datasource:1.5.1")
 }
