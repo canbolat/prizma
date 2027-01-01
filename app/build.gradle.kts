@@ -9,8 +9,8 @@ android {
         applicationId = "com.nismedya.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 40
-        versionName = "4.0"
+        versionCode = 42
+        versionName = "4.2"
     }
     signingConfigs {
         getByName("debug") {

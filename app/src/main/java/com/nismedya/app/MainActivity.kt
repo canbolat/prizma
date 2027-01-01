@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
     private var next = listOf<Channel>()
     private var playing = ""
     private var retries = 0
+    private var usageStart = 0L
     private lateinit var stageBox: FrameLayout
     private lateinit var miniBox: FrameLayout
     private var fromChannels = false
@@ -101,6 +102,7 @@ class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("prizma", MODE_PRIVATE) }
 
     private val pickMedia = registerForActivityResult(OpenDocument()) { if (it != null) play(it) }
+    private val pickCheckList = registerForActivityResult(OpenDocument()) { uri -> if (uri != null) scanList(uri) }
     private val pickList = registerForActivityResult(OpenDocument()) { uri ->
         if (uri != null) load("Dosya ${System.currentTimeMillis() / 1000}") { decodeText(contentResolver.openInputStream(uri)!!.use { it.readBytes() }) }
     }
@@ -167,14 +169,14 @@ class MainActivity : ComponentActivity() {
                 list.setOnItemClickListener { _, _, i, _ ->
             val c = shown[i]
             val recent = listOf(c.url) + saved("recent").filter { it != c.url }
-            prefs.edit().putString("recent", recent.take(20).joinToString("\n")).apply()
+            prefs.edit().putString(pkey("recent"), recent.take(20).joinToString("\n")).apply()
             val series = if (typeSel == 3) episode(c)?.groupValues?.get(1) else null
             if (series != null) seasons(series) else { openChannel(c); upNext(c) }
         }
         list.setOnItemLongClickListener { _, _, i, _ ->
             val c = shown[i]
-            AlertDialog.Builder(this).setItems(arrayOf(tr("Favori ekle / çıkar"), tr("Geçmiş yayın"), tr("Program akışı"), tr("Kayıt zamanla"))) { _, n ->
-                when (n) { 0 -> favorite(c.url); 1 -> catchUp(c); 2 -> schedule(c); else -> plan(c) }
+            AlertDialog.Builder(this).setItems(arrayOf(tr("Favori ekle / çıkar"), tr("Geçmiş yayın"), tr("Program akışı"), tr("Kayıt zamanla"), tr("Ana ekrana kısayol ekle"))) { _, n ->
+                when (n) { 0 -> favorite(c.url); 1 -> catchUp(c); 2 -> schedule(c); 3 -> plan(c); else -> pinShortcut(c) }
             }.show()
             true
         }
@@ -466,8 +468,11 @@ class MainActivity : ComponentActivity() {
             tr("Tema ve renk") to { themes() },
             tr("Açılış ekranı") to { startScreen() },
             "Dil / Language" to { language() },
+            "Profil" to { profiles() },
+            "Çocuk için günlük süre sınırı" to { childLimit() },
             tr("Destek") to null,
-            tr("Son hata") to { showError() }
+            "Son hata" to { showError() },
+            tr("Veri kullanımı") to { toast("Son 30 günde yaklaşık " + monthlyUsage() / 1_048_576 + " MB kullanıldı (yalnızca Prizma üzerinden izlerken ölçülür)") }
         )
         val list = ListView(this)
         list.divider = null
@@ -500,10 +505,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun changePin() {
-        val pin = prefs.getString("pin", null) ?: return toast("Önce ebeveyn kilidinden PIN belirleyin")
+        val pin = prefs.getString(Profiles.prefix(this) + "pin", null) ?: return toast("Önce ebeveyn kilidinden PIN belirleyin")
         ask("Eski PIN", "Yeni PIN") { x ->
             if (x[0] != pin || x[1].length < 4) toast("Eski PIN yanlış veya yeni PIN çok kısa")
-            else { prefs.edit().putString("pin", x[1]).apply(); toast("PIN değiştirildi") }
+            else { prefs.edit().putString(Profiles.prefix(this) + "pin", x[1]).apply(); toast("PIN değiştirildi") }
         }
     }
 
@@ -849,6 +854,30 @@ class MainActivity : ComponentActivity() {
         }.setNegativeButton("Kapat", null).show()
     }
 
+    private fun profiles() {
+        val current = prefs.getString("profile", "") ?: ""
+        val list = listOf("Ana profil") + Profiles.list(this)
+        val items = list + "+ Yeni profil ekle"
+        AlertDialog.Builder(this).setTitle("Profil: " + (if (current.isEmpty()) "Ana profil" else current))
+            .setItems(items.toTypedArray()) { _, i ->
+                if (i < list.size) {
+                    Profiles.switch(this, if (i == 0) "" else list[i])
+                    unlocked = false
+                    reload()
+                    filter()
+                    toast("Profil: ${list[i]}")
+                } else ask("Profil adı") { x -> if (x[0].isNotEmpty()) { Profiles.switch(this, x[0]); reload(); toast("Profil eklendi") } }
+            }.show()
+    }
+
+    private fun childLimit() {
+        val minutes = listOf(0, 30, 60, 90, 120, 180)
+        AlertDialog.Builder(this).setItems(minutes.map { if (it == 0) "Sınır yok" else "$it dakika/gün" }.toTypedArray()) { _, i ->
+            prefs.edit().putInt(Profiles.prefix(this) + "limit", minutes[i]).apply()
+            toast("Kaydedildi")
+        }.show()
+    }
+
     private fun language() {
         AlertDialog.Builder(this).setItems(arrayOf("Türkçe", "English")) { _, i ->
             prefs.edit().putString("lang", if (i == 1) "en" else "tr").apply()
@@ -1067,7 +1096,23 @@ class MainActivity : ComponentActivity() {
         }.show()
     }
 
+    private fun trackUsage() {
+        val day = System.currentTimeMillis() / 86_400_000L
+        val key = "usage:$day"
+        val before = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
+        if (usageStart > 0) prefs.edit().putLong(key, prefs.getLong(key, 0L) + maxOf(0L, before - usageStart)).apply()
+        usageStart = before
+    }
+
+    private fun monthlyUsage(): Long {
+        val now = System.currentTimeMillis() / 86_400_000L
+        var total = 0L
+        for (d in now - 30..now) total += prefs.getLong("usage:$d", 0L)
+        return total
+    }
+
     private fun savePosition() {
+        trackUsage()
         val key = "pos:" + (player.currentMediaItem?.localConfiguration?.uri ?: return)
         val length = player.duration
         if (length <= 0 || player.isCurrentMediaItemLive) return
@@ -1124,6 +1169,7 @@ class MainActivity : ComponentActivity() {
         retries = 0
         savePosition()
         http.setDefaultRequestProperties(Jobs.headers[uri.toString()].orEmpty())
+        trackUsage()
         player.setMediaItem(MediaItem.fromUri(uri), prefs.getLong("pos:$uri", 0L))
         player.prepare()
         player.play()
@@ -1215,10 +1261,13 @@ class MainActivity : ComponentActivity() {
         filter()
     }
 
-    private fun saved(key: String) = prefs.getString(key, "")!!.split("\n").filter { it.isNotEmpty() }
+    private fun pkey(key: String) = if (key in listOf("fav", "recent")) Profiles.prefix(this) + key else key
+
+    private fun saved(key: String) = prefs.getString(pkey(key), "")!!.split("\n").filter { it.isNotEmpty() }
 
     private fun filter() {
-        val visible = channels.filter { (unlocked || !adult.containsMatchIn(it.group + " " + it.name)) && kind(it) == typeSel }
+        val hidden = if (prefs.getBoolean("hideDead", false)) deadChannels(this).toSet() else emptySet()
+        val visible = channels.filter { (unlocked || !adult.containsMatchIn(it.group + " " + it.name)) && kind(it) == typeSel && it.url !in hidden }
         renderChips(listOf("Tümü", "Favoriler", "Son izlenenler", "Sık izlenen") + visible.map { it.group }.distinct().sorted())
         val base = when (groupSel) {
             "Tümü" -> visible
@@ -1383,15 +1432,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkList() {
-        val pick = registerForActivityResult(OpenDocument()) { uri -> if (uri != null) scanList(uri) }
         val files = listDir.listFiles()?.toList().orEmpty()
         val items = mutableListOf("Dosyadan bağlantı tara (.txt)", "Yapıştırarak tara")
-        if (files.isNotEmpty()) items.add("Kayıtlı listelerimi kontrol et")
+        if (files.isNotEmpty()) {
+            items.add("Kayıtlı listelerimi kontrol et")
+            items.add(if (prefs.getBoolean("hideDead", false)) "Ölü kanalları gizlemeyi kapat" else "Ölü kanalları gizle")
+        }
         AlertDialog.Builder(this).setTitle(tr("IPTV Check")).setItems(items.toTypedArray()) { _, i ->
             when (i) {
-                0 -> pick.launch(arrayOf("*/*"))
+                0 -> pickCheckList.launch(arrayOf("*/*"))
                 1 -> ask("Bağlantıları yapıştırın (her satıra bir tane)") { x -> scanText(x[0]) }
-                else -> checkAllLists(files)
+                2 -> if (files.isNotEmpty()) checkAllLists(files)
+                3 -> {
+                    val on = !prefs.getBoolean("hideDead", false)
+                    prefs.edit().putBoolean("hideDead", on).apply()
+                    filter()
+                    toast(if (on) "Ölü kanallar gizleniyor" else "Ölü kanallar gösteriliyor")
+                }
             }
         }.show()
     }
@@ -1567,14 +1624,18 @@ class MainActivity : ComponentActivity() {
                 }.getOrDefault(false)
                 val ms = System.currentTimeMillis() - start
                 val sample = channels.filter { !it.url.startsWith("stalker://") }.shuffled().take(8)
+                val deadUrls = mutableListOf<String>()
                 val dead = sample.count { ch ->
-                    !runCatching {
+                    val ok = runCatching {
                         val c = openUrl(ch.url, Jobs.headers[ch.url].orEmpty())
-                        val ok = c.responseCode < 400
+                        val result = c.responseCode < 400
                         c.disconnect()
-                        ok
+                        result
                     }.getOrDefault(false)
+                    if (!ok) deadUrls.add(ch.url)
+                    !ok
                 }
+                if (prefs.getBoolean("hideDead", false)) markDead(this, deadUrls)
                 Scans.add(this, file.name, alive, channels.size, dead, ms)
                 Triple(file, alive, Triple(channels.size, dead, sample.size)) to ms
             }
@@ -1631,10 +1692,10 @@ class MainActivity : ComponentActivity() {
 
     private fun lock() {
         if (unlocked) { unlocked = false; filter(); return toast("Kilitlendi") }
-        val pin = prefs.getString("pin", null)
+        val pin = prefs.getString(Profiles.prefix(this) + "pin", null)
         ask(if (pin == null) "Yeni PIN belirleyin" else "PIN") { x ->
             if (x[0].length < 4) toast("PIN en az 4 karakter olmalı")
-            else if (pin == null) { prefs.edit().putString("pin", x[0]).apply(); toast("PIN kaydedildi") }
+            else if (pin == null) { prefs.edit().putString(Profiles.prefix(this) + "pin", x[0]).apply(); toast("PIN kaydedildi") }
             else if (x[0] == pin) { unlocked = true; filter(); toast("Kilit açıldı") }
             else toast("Yanlış PIN")
         }
@@ -1656,10 +1717,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun pinShortcut(c: Channel) {
+        if (Build.VERSION.SDK_INT < 26) return toast("Bu telefon kısayolu desteklemiyor")
+        val manager = getSystemService(android.content.pm.ShortcutManager::class.java)
+        if (!manager.isRequestPinShortcutSupported) return toast("Ana ekran kısayolu desteklenmiyor")
+        val intent = Intent(this, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+            .setData(Uri.parse(c.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val shortcut = android.content.pm.ShortcutInfo.Builder(this, "ch_" + c.url.hashCode())
+            .setShortLabel(c.name.take(10)).setLongLabel(c.name).setIcon(android.graphics.drawable.Icon.createWithResource(this, R.drawable.i_tv))
+            .setIntent(intent).build()
+        manager.requestPinShortcut(shortcut, null)
+    }
+
     private fun favorite(url: String) {
         val fav = saved("fav")
         val added = url !in fav
-        prefs.edit().putString("fav", (if (added) fav + url else fav - url).joinToString("\n")).apply()
+        prefs.edit().putString(pkey("fav"), (if (added) fav + url else fav - url).joinToString("\n")).apply()
         toast(if (added) tr("Favorilere eklendi") else tr("Favorilerden çıkarıldı"))
         filter()
     }

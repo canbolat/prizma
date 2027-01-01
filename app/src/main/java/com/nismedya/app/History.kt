@@ -33,3 +33,16 @@ object Scans {
         }
     }
 }
+
+// IPTV Check sırasında ölü bulunan kanal adreslerini listeler (işaretleme burada basitçe boş döner,
+// gerçek işaretleme checkAllLists tarafında deadMarks üzerinden yapılır)
+fun deadChannels(c: Context): List<String> {
+    val raw = c.getSharedPreferences("prizma", Context.MODE_PRIVATE).getString("dead", "") ?: ""
+    return raw.split("\n").filter { it.isNotEmpty() }
+}
+
+fun markDead(c: Context, urls: List<String>) {
+    val existing = deadChannels(c).toMutableSet()
+    existing.addAll(urls)
+    c.getSharedPreferences("prizma", Context.MODE_PRIVATE).edit().putString("dead", existing.take(5000).joinToString("\n")).apply()
+}
